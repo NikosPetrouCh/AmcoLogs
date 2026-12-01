@@ -81,6 +81,18 @@ public sealed class DeskController : ControllerBase
             return new { ok = true };
         });
 
+    [HttpGet("transaction-logs")]
+    public Task<IActionResult> TransactionLogs([FromQuery] string? @operator, [FromQuery] string? network, CancellationToken cancellationToken) =>
+        Run(() => _archive.ListTransactionLogsAsync(@operator, network, cancellationToken));
+
+    [HttpPost("transaction-logs")]
+    public Task<IActionResult> SaveTransactionLog([FromBody] DeskTransactionLog row, CancellationToken cancellationToken) =>
+        Run(async () =>
+        {
+            await _archive.UpsertTransactionLogAsync(row, cancellationToken);
+            return new { ok = true };
+        });
+
     [HttpGet("errors")]
     public Task<IActionResult> Errors([FromQuery] string? @operator, [FromQuery] string? network, CancellationToken cancellationToken) =>
         Run(() => _archive.ListErrorsAsync(@operator, network, cancellationToken));

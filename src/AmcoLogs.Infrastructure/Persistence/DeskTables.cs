@@ -111,6 +111,23 @@ public static class DeskTables
                     updated_at DATETIME(6) NOT NULL
                 )
                 """;
+
+            yield return $"""
+                CREATE TABLE IF NOT EXISTS desk_transaction_log_{scope} (
+                    service_account_id VARCHAR(64) NOT NULL,
+                    transaction_key VARCHAR(128) NOT NULL,
+                    transaction_id VARCHAR(64) NULL,
+                    clock_time VARCHAR(32) NULL,
+                    log_file_name VARCHAR(255) NULL,
+                    line_start INT NULL,
+                    line_end INT NULL,
+                    line_count INT NOT NULL DEFAULT 0,
+                    body MEDIUMTEXT NOT NULL,
+                    flow_json TEXT NULL,
+                    updated_at DATETIME(6) NOT NULL,
+                    PRIMARY KEY (service_account_id, transaction_key)
+                )
+                """;
         }
     }
 

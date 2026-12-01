@@ -167,3 +167,20 @@ public sealed class DeskDeviceProgress
     public string? Network { get; set; }
     public bool Complete => IpMatched && LogsDownloaded && ErrorReported && FindingsReady;
 }
+
+public sealed class DeskTransactionLog
+{
+    public string ServiceAccountId { get; set; } = "";
+    public string TransactionKey { get; set; } = "";
+    public string? TransactionId { get; set; }
+    public string? ClockTime { get; set; }
+    public string? LogFileName { get; set; }
+    public int? LineStart { get; set; }
+    public int? LineEnd { get; set; }
+    public int LineCount { get; set; }
+    public string Body { get; set; } = "";
+    public string? FlowJson { get; set; }
+    public DateTime UpdatedAt { get; set; }
+    public string Operator { get; set; } = "OSETH";
+    public string? Network { get; set; }
+}

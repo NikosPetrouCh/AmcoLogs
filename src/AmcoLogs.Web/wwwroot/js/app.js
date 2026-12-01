@@ -68,11 +68,14 @@ dbBody.addEventListener("click", (event) => {
   const up = event.target.closest("[data-desk-up]");
   if (up) {
     if (currentView === "ips") {
-      if (deskOperator === "OASA" && deskNetwork) {
+      if (deskOperator === "OSETH" && deskMobility) {
+        deskMobility = null;
+      } else if (deskOperator === "OASA" && deskNetwork) {
         deskNetwork = null;
       } else {
         deskOperator = null;
         deskNetwork = null;
+        deskMobility = null;
       }
     } else if (deskOperator === "OASA" && deskNetwork && (currentView === "errors" || generalMode === "devices")) {
       deskNetwork = null;
@@ -113,8 +116,15 @@ dbBody.addEventListener("click", (event) => {
   if (operator) {
     deskOperator = operator.dataset.deskOperator;
     deskNetwork = null;
+    deskMobility = null;
     generalMode = null;
     errorView = null;
+    renderDatabase();
+    return;
+  }
+  const mobility = event.target.closest("[data-desk-mobility]");
+  if (mobility) {
+    deskMobility = mobility.dataset.deskMobility;
     renderDatabase();
     return;
   }
@@ -289,7 +299,7 @@ function stepCopy(step) {
 function databaseCopy(view) {
   const ledes = {
     errors: "Τέσσερις φάκελοι: κατά συσκευή και κατά τύπο σφάλματος, χωριστά για OSETH και για OASA. Στον OASA διαλέγεις TRAM ή METRO.",
-    ips: "Αντιστοιχίες από Ips_TVM360.json, Ips_Mobile.json και ό,τι πέρασες χειροκίνητα (CTVM, IP, όχημα).",
+    ips: "Αντιστοιχίες από Ips_TVM360.json και Ips_Mobile.json. Ό,τι γράφεται μένει και στη βάση και στο αντίστοιχο αρχείο.",
     general: "Τέσσερις φάκελοι: Oseth excel, Oasa excel, Devices Oseth και Devices Oasa. Το Excel του OASA είναι το METRO. Στις συσκευές του OASA διαλέγεις TRAM ή METRO.",
     connection: "Η σύνδεση μένει σε αυτό το μηχάνημα. Το online και το offline φαίνονται πάνω στο κουμπί."
   };
@@ -315,6 +325,7 @@ let entryOperator = null;
 let entryNetwork = null;
 let deskOperator = null;
 let deskNetwork = null;
+let deskMobility = null;
 let generalMode = null;
 let errorView = null;
 let activeCaseId = null;
@@ -329,6 +340,7 @@ let reportManual = false;
 let deviceSlices = [];
 let lastFindings = [];
 let deviceProgress = {};
+const storedTransactions = new Map();
 let batchMode = false;
 let batchSelection = new Set();
 let findingsDeviceIds = null;
@@ -767,7 +779,7 @@ function viewProgress(id) {
   return {
     ...stored,
     ipMatched: stored.ipMatched || Boolean(device?.ip),
-    logsDownloaded: stored.logsDownloaded || Boolean(device?.localPath)
+    logsDownloaded: stored.logsDownloaded
   };
 }
 
@@ -778,6 +790,121 @@ function deviceIsComplete(id) {
 
 function hasDeviceLog(device) {
   return Boolean(device?.localPath) || progressFor(device?.serviceAccountId).logsDownloaded;
+}
+
+function transactionKey(row) {
+  const id = String(row?.immediate?.transactionId || "").trim();
+  if (id) {
+    return id;
+  }
+  const clock = clockForRow(row);
+  if (clock) {
+    return clock;
+  }
+  return "row-" + (row?.rowNumber || "");
+}
+
+function transactionStoreKey(accountId, key) {
+  return String(accountId || "").trim().toUpperCase() + "|" + key;
+}
+
+function rememberTransaction(row) {
+  if (!row?.serviceAccountId || !row?.transactionKey || !row?.body) {
+    return;
+  }
+  storedTransactions.set(transactionStoreKey(row.serviceAccountId, row.transactionKey), row);
+}
+
+function pendingNeedLogs() {
+  const ids = new Set(workingDevices().map((device) => device.serviceAccountId));
+  return needsIpRows().filter((row) => !ids.size || ids.has(row.immediate?.serviceAccountId));
+}
+
+function logsStoredForPending() {
+  const rows = pendingNeedLogs();
+  if (!rows.length) {
+    return true;
+  }
+  const ids = [...new Set(rows.map((row) => row.immediate?.serviceAccountId))];
+  return ids.every((id) => progressFor(id).logsDownloaded);
+}
+
+function logsOnHand() {
+  return workingDevices().some((device) => hasDeviceLog(device));
+}
+
+function canOpenFindings() {
+  return importedRows.length > 0
+    && reachedDiagnosis
+    && logsStoredForPending()
+    && (reportReady || devicesReadyForFindings().length > 0);
+}
+
+function refreshLogsFlag(id) {
+  const rows = needsIpRows().filter((row) => sameAccount(row.immediate?.serviceAccountId, id));
+  if (!rows.length) {
+    return;
+  }
+  const complete = rows.every((row) => storedTransactions.has(transactionStoreKey(id, transactionKey(row))));
+  if (complete && !progressFor(id).logsDownloaded) {
+    markDeviceProgress(id, { logsDownloaded: true });
+    noteDeskLogs(id);
+  }
+}
+
+async function loadStoredTransactions() {
+  const scope = flowScope();
+  const network = scope.network ? `&network=${encodeURIComponent(scope.network)}` : "";
+  const result = await deskFetch(`/api/desk/transaction-logs?operator=${encodeURIComponent(scope.operator)}${network}`);
+  if (!Array.isArray(result.payload)) {
+    return;
+  }
+  result.payload.forEach(rememberTransaction);
+  [...new Set(result.payload.map((row) => row.serviceAccountId))].forEach(refreshLogsFlag);
+}
+
+async function storeTransactionLog(device, row, payload) {
+  const lines = payload?.lines || [];
+  const body = lines.map((line) => line.text || "").join("\n");
+  if (!payload?.found || !body) {
+    return;
+  }
+  const key = transactionKey(row);
+  const record = {
+    serviceAccountId: device.serviceAccountId,
+    transactionKey: key,
+    transactionId: row.immediate?.transactionId || null,
+    clockTime: clockForRow(row) || null,
+    logFileName: payload.logFileName || null,
+    lineStart: payload.lineStart ?? null,
+    lineEnd: payload.lineEnd ?? null,
+    lineCount: lines.length,
+    body,
+    flowJson: payload.flow ? JSON.stringify(payload.flow) : null
+  };
+  rememberTransaction(record);
+  const scope = flowScope();
+  await deskFetch("/api/desk/transaction-logs", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      operator: scope.operator,
+      network: scope.network,
+      ...record
+    })
+  });
+  refreshLogsFlag(device.serviceAccountId);
+}
+
+async function captureDeviceSlices(device) {
+  if (!device?.localPath) {
+    return;
+  }
+  const rows = needsIpRows().filter((row) => sameAccount(row.immediate?.serviceAccountId, device.serviceAccountId));
+  for (const row of rows) {
+    await fetchAndStoreSlice(device, row);
+  }
+  refreshLogsFlag(device.serviceAccountId);
 }
 
 function flowScope() {
@@ -804,10 +931,16 @@ async function loadFlowProgress() {
   const scope = flowScope();
   const network = scope.network ? `&network=${encodeURIComponent(scope.network)}` : "";
   const result = await deskFetch(`/api/desk/progress?operator=${encodeURIComponent(scope.operator)}${network}`);
-  if (token !== progressLoadToken || !Array.isArray(result.payload)) {
+  if (token !== progressLoadToken) {
     return;
   }
-  result.payload.forEach(applyStoredProgress);
+  if (Array.isArray(result.payload)) {
+    result.payload.forEach(applyStoredProgress);
+  }
+  await loadStoredTransactions();
+  if (token !== progressLoadToken) {
+    return;
+  }
   if (currentView === "flow" && currentStep === 1 && devices.length) {
     if (importProfile === "OASA") {
       renderOasaScreen();
@@ -1159,11 +1292,17 @@ async function goToStep(step) {
   if (step === 4 && !reachedLogs) {
     return;
   }
-  if (step === 5 && (importedRows.length === 0 || !reachedDiagnosis || (!reportReady && devicesReadyForFindings().length === 0))) {
+  if (step === 4 && !logsOnHand() && !reachedDiagnosis) {
+    return;
+  }
+  if (step === 5 && !canOpenFindings()) {
     return;
   }
   if (step === 5) {
-    const going = workingDevices().filter((device) => progressFor(device.serviceAccountId).errorReported);
+    const going = workingDevices().filter((device) => {
+      const progress = progressFor(device.serviceAccountId);
+      return progress.errorReported && progress.logsDownloaded;
+    });
     findingsDeviceIds = going.length ? new Set(going.map((device) => device.serviceAccountId)) : null;
     going.forEach((device) => markDeviceProgress(device.serviceAccountId, { findingsReady: true }));
   }
@@ -1259,14 +1398,19 @@ function renderPipeline() {
     const button = item.querySelector(".pipeline-btn");
     const locked = (step === 2 && devices.length === 0)
       || (step === 3 && !reachedIps)
-      || (step === 4 && (!reachedLogs || (devices.length === 0 && !reachedDiagnosis)))
-      || (step === 5 && (importedRows.length === 0 || !reachedDiagnosis || (!reportReady && devicesReadyForFindings().length === 0)));
+      || (step === 4 && (!reachedLogs || (!logsOnHand() && !reachedDiagnosis) || (devices.length === 0 && !reachedDiagnosis)))
+      || (step === 5 && !canOpenFindings());
     button.disabled = locked;
   });
 }
 
 async function openDatabase(section) {
   currentView = section;
+  deskOperator = null;
+  deskNetwork = null;
+  deskMobility = null;
+  generalMode = null;
+  errorView = null;
   deskCaseFocus = null;
   deskResultLines = null;
   renderApp();
@@ -1342,6 +1486,12 @@ function deskCrumb() {
   if (deskOperator === "OASA" && deskNetwork) {
     parts.push(deskNetwork);
   }
+  if (currentView === "ips" && deskMobility === "mobile") {
+    parts.push("Mobile");
+  }
+  if (currentView === "ips" && deskMobility === "static") {
+    parts.push("Static");
+  }
   if (currentView === "general" && generalMode === "exceptions") {
     parts.push("Daily Exceptions");
   }
@@ -1362,6 +1512,9 @@ function deskAtContent() {
     return false;
   }
   if (deskOperator === "OASA" && !deskNetwork) {
+    return false;
+  }
+  if (currentView === "ips" && deskOperator === "OSETH" && !deskMobility) {
     return false;
   }
   if (currentView === "general" && generalMode !== "exceptions" && generalMode !== "devices") {
@@ -1421,6 +1574,14 @@ function renderDeskFolders() {
       <p class="scope-current">OASA</p>
       <div class="categories">
         ${networkCards()}
+      </div>`;
+  }
+  if (currentView === "ips" && deskOperator === "OSETH" && !deskMobility) {
+    return `
+      <p class="scope-current">OSETH</p>
+      <div class="categories">
+        ${folderCard('data-desk-mobility="mobile"', "Mobile", t("Κινητά"))}
+        ${folderCard('data-desk-mobility="static"', "Static", t("Σταθερά"))}
       </div>`;
   }
   return `<p class="scope-current">${escapeHtml(deskCrumb())}</p>`;
@@ -1847,8 +2008,25 @@ function ipSourceInScope(row) {
     if (source === "Ips_Oasa_Metro") return deskNetwork === "METRO";
     return source === "manual" && digits.startsWith("5");
   }
-  if (source === "Ips_TVM360" || source === "Ips_Mobile") return true;
-  return source === "manual" && (digits.startsWith("36") || digits.startsWith("4"));
+  if (deskMobility === "mobile") {
+    return source === "Ips_Mobile" || (source === "manual" && digits.startsWith("4"));
+  }
+  if (deskMobility === "static") {
+    return source === "Ips_TVM360" || (source === "manual" && digits.startsWith("36"));
+  }
+  return false;
+}
+
+function ipSourceLabel(row) {
+  const source = String(row.source || "");
+  if (source.startsWith("Ips_")) {
+    return source;
+  }
+  const digits = digitsOf(row.serviceAccountId);
+  if (digits.startsWith("4")) return "Ips_Mobile";
+  if (digits.startsWith("36")) return "Ips_TVM360";
+  if (digits.startsWith("5")) return deskNetwork === "TRAM" ? "Ips_Oasa_Tram" : "Ips_Oasa_Metro";
+  return source;
 }
 
 function mergeScopeIps(fromFiles, fromDesk) {
@@ -1871,11 +2049,11 @@ function paintCtvmIps(mappings, deskError) {
   const note = deskError
     ? t("Τα JSON είναι εδώ. Η MySQL είναι κλειστή, οπότε φαίνονται οι IP των αρχείων.")
     : t("Οι IP των JSON και ό,τι έχει γραφτεί στη βάση.");
+  const listTitle = deskOperator === "OSETH" ? (deskMobility === "mobile" ? "Mobile" : "Static") : (deskNetwork || "IP");
   dbBody.innerHTML = `
     <h2>CTVM IPs</h2>
     ${renderDeskFolders()}
     <p class="hint">${note} ${mappings.length} ${t("συσκευές")}.</p>
-    <label class="ip-filter">${t("Αναζήτηση")} <input id="ip-filter" placeholder="CTVM ή IP" oninput="filterIpTable(this.value)"></label>
     <form id="manual-ip-form" class="catalog-form" onsubmit="return saveManualCatalog(event)">
       <label>CTVM / ServiceAccountID <input name="serviceAccountId" placeholder="CTVM46240918" autocomplete="off" required></label>
       <label>IP <input name="ipAddress" placeholder="10.249.19.21" autocomplete="off" required></label>
@@ -1883,30 +2061,35 @@ function paintCtvmIps(mappings, deskError) {
         ? `<label>Τερματικό <input name="terminalCode" placeholder="αριθμός" autocomplete="off"></label>
            <label>Σταθμός <input name="stationName" placeholder="όνομα σταθμού" autocomplete="off"></label>`
         : `<label>Όχημα <input name="busNo" placeholder="π.χ. 2216" autocomplete="off"></label>`}
-      <button type="submit">Αποθήκευση χειροκίνητα</button>
+      <button type="submit">Αποθήκευση</button>
     </form>
     <p id="manual-ip-status" class="hint"></p>
-    <div id="ip-catalog-table">
-    ${renderTable(
-      deskOperator === "OASA" ? ["CTVM", "IP", "Τερματικό", "Σταθμός", "Τύπος", "Πηγή", "Updated"] : ["CTVM", "IP", "Όχημα", "Τύπος", "Πηγή", "Updated"],
-      mappings.map((item) => deskOperator === "OASA" ? [
-        item.serviceAccountId,
-        item.ipAddress,
-        item.terminalCode || "",
-        item.stationName || "",
-        item.mobility,
-        item.source,
-        String(item.source || "").startsWith("Ips_") ? "" : formatDate(item.updatedAt)
-      ] : [
-        item.serviceAccountId,
-        item.ipAddress,
-        item.busNo || "",
-        item.mobility,
-        item.source,
-        String(item.source || "").startsWith("Ips_") ? "" : formatDate(item.updatedAt)
-      ])
-    )}
-    </div>
+    ${deskFold(listTitle, `
+      <label class="ip-filter">${t("Αναζήτηση")} <input id="ip-filter" placeholder="CTVM ή IP" oninput="filterIpTable(this.value)"></label>
+      <div id="ip-catalog-table">
+      ${renderTable(
+        deskOperator === "OASA" ? ["CTVM", "IP", "Τερματικό", "Σταθμός", "Τύπος", "Πηγή", "Updated"] : ["CTVM", "IP", "Όχημα", "Τύπος", "Πηγή", "Updated"],
+        mappings.map((item) => {
+          const source = ipSourceLabel(item);
+          return deskOperator === "OASA" ? [
+            item.serviceAccountId,
+            item.ipAddress,
+            item.terminalCode || "",
+            item.stationName || "",
+            item.mobility,
+            source,
+            ""
+          ] : [
+            item.serviceAccountId,
+            item.ipAddress,
+            item.busNo || "",
+            item.mobility,
+            source,
+            ""
+          ];
+        })
+      )}
+      </div>`, false)}
     ${deskBack()}
   `;
 }
@@ -2016,43 +2199,38 @@ async function renderExcelArchive(token = deskRenderToken) {
   `;
 }
 
+function deskFold(title, body, open) {
+  return `<details class="desk-fold"${open ? " open" : ""}><summary>${escapeHtml(t(title))}</summary>${body}</details>`;
+}
+
 function renderDeskFiles(cases) {
   if (!cases.length) {
     return `<p class="hint">Δεν έχει γίνει ακόμη drop μέσα στο ${scopePlace()}.</p>`;
   }
-  return `
+  return deskFold("Excel", `
     <div class="table-wrap desk-table">
       <table>
         <thead>
           <tr>
-            <th>Ημερομηνία</th><th>Αρχείο / συσκευή</th><th>02</th><th>03</th><th>Τύπος σφάλματος</th><th>YES</th><th>NO</th><th>Logs</th><th>Κατάσταση</th><th>Συμπέρασμα</th><th></th>
+            <th>Ημερομηνία</th><th>Όνομα αρχείου</th><th>02</th><th>03</th><th>YES</th><th>NO</th><th>Κατάσταση</th><th>Συσκευές</th>
           </tr>
         </thead>
         <tbody>
           ${cases.map((item) => `
             <tr>
               <td>${dayField(`data-case-date="${item.id}"`, item.fileDate)}</td>
-              <td>${escapeHtml(item.origin === "device" ? (item.serviceAccountId || "Συσκευή") : (item.fileName || ""))}</td>
+              <td>${escapeHtml(item.fileName || "")}</td>
               <td>${item.code02Count}</td>
               <td>${item.code03Count}</td>
-              <td><input data-case-fault="${item.id}" value="${escapeHtml(item.faultType || "")}"></td>
               <td>${item.yesCount}</td>
               <td>${item.noCount}</td>
-              <td>${item.logsDownloaded ? "ναι" : "όχι"}</td>
               <td>${escapeHtml(statusText(item.investigationStatus))}</td>
-              <td>
-                <select data-case-conclusion="${item.id}">
-                  <option value="" ${item.conclusion ? "" : "selected"}>—</option>
-                  <option value="YES" ${item.conclusion === "YES" ? "selected" : ""}>YES επιστροφή</option>
-                  <option value="NO" ${item.conclusion === "NO" ? "selected" : ""}>NO όχι</option>
-                </select>
-              </td>
               <td><button type="button" data-desk-open="${item.id}">${t("Συσκευές")}</button></td>
             </tr>`).join("")}
         </tbody>
       </table>
     </div>
-    <p id="desk-date-status" class="hint"></p>`;
+    <p id="desk-date-status" class="hint"></p>`, true);
 }
 
 function renderInvestigationList(lines, fromExcel) {
@@ -2072,7 +2250,7 @@ function renderInvestigationList(lines, fromExcel) {
     const station = days.flat().find((line) => line.stationName)?.stationName;
     const terminal = days.flat().find((line) => line.terminalCode)?.terminalCode;
     return `
-    <details open>
+    <details>
       <summary class="mono">${escapeHtml(id)}${deviceIsComplete(id) ? ` · ${t("Ολοκληρώθηκε")}` : ""}${deskOperator === "OASA" ? ` · ${escapeHtml(station || "χωρίς σταθμό")}${terminal ? ` · τερματικό ${escapeHtml(terminal)}` : ""}` : ""} ${progressBoxes(id)}</summary>
       <div class="table-wrap desk-table">
         <table>
@@ -2132,27 +2310,26 @@ function renderLegacyFiles(batches) {
   if (!dated.length) {
     return "";
   }
-  return `
-    <h3 class="screen-next">Παλιότερα Excel OSETH</h3>
-    <p class="hint">Αρχεία που είχαν ήδη γραφτεί πριν τα χωριστά ράφια. Ανοίγουν από εκεί που έμειναν.</p>
-    ${renderTable(
-      ["Ημέρα", "Αρχείο", "YES", "NO", "Εκκρεμεί", ""],
-      dated.map((file) => [
-        file.day,
-        file.title || file.fileName,
-        file.yesCount,
-        file.noCount,
-        file.pendingCount,
-        ""
-      ])
-    )}
-    <div class="categories">
-      ${dated.map((file) => `
-        <button type="button" class="result-card" data-resume-batch="${escapeHtml(file.batchId)}">
-          <strong>${escapeHtml(file.title || file.fileName)}</strong>
-          <p class="result-meta">${escapeHtml(formatFileDay(file.fileDate))} · εκκρεμεί ${file.pendingCount}</p>
-        </button>`).join("")}
-    </div>`;
+  return deskFold("Παλιότερα", `
+    <p class="hint">${t("Αρχεία που είχαν ήδη γραφτεί πριν τα χωριστά ράφια.")}</p>
+    <div class="table-wrap desk-table">
+      <table>
+        <thead>
+          <tr><th>Ημερομηνία</th><th>Όνομα αρχείου</th><th>YES</th><th>NO</th><th>Εκκρεμεί</th><th></th></tr>
+        </thead>
+        <tbody>
+          ${dated.map((file) => `
+            <tr>
+              <td>${escapeHtml(file.day)}</td>
+              <td>${escapeHtml(file.title || file.fileName || "")}</td>
+              <td>${file.yesCount}</td>
+              <td>${file.noCount}</td>
+              <td>${file.pendingCount}</td>
+              <td><button type="button" data-resume-batch="${escapeHtml(file.batchId)}">${t("Άνοιγμα")}</button></td>
+            </tr>`).join("")}
+        </tbody>
+      </table>
+    </div>`, false);
 }
 
 function statusText(value) {
@@ -2536,9 +2713,6 @@ function noteKnownProgress() {
     if (device.ip && !current.ipMatched) {
       patch.ipMatched = true;
     }
-    if (device.localPath && !current.logsDownloaded) {
-      patch.logsDownloaded = true;
-    }
     if (Object.keys(patch).length) {
       markDeviceProgress(device.serviceAccountId, patch);
     }
@@ -2576,7 +2750,7 @@ function renderDownload() {
     <pre id="dl-log" class="run-log"></pre>
     <div class="actions">
       <button type="button" class="primary" id="start-download" onclick="startLogDownload()" ${readyDevices.length ? "" : "disabled"}>${t("Κατέβασμα με scp")}</button>
-      <button type="button" class="primary" id="to-diagnosis" onclick="goToStep(4)">${t("Συνέχεια στη διάγνωση")}</button>
+      <button type="button" class="primary" id="to-diagnosis" onclick="goToStep(4)" ${logsOnHand() ? "" : "disabled"}>${t("Συνέχεια στη διάγνωση")}</button>
     </div>
     <div class="actions actions-back">
       ${deviceWorkflowActive
@@ -2778,9 +2952,12 @@ function applyDownloadStatus(status) {
       device.downloadStatus = result.message || result.status;
 
       if (result.localPath) {
+          const pathChanged = device.localPath !== result.localPath;
           device.localPath = result.localPath;
-          noteDeskLogs(device.serviceAccountId);
-          markDeviceProgress(device.serviceAccountId, { logsDownloaded: true });
+          if (!device.slicesCaptured || pathChanged) {
+            device.slicesCaptured = true;
+            captureDeviceSlices(device);
+          }
       }
 
       const investigationDevice = investigationDevices.find(
@@ -2851,8 +3028,8 @@ async function uploadManualLog(input) {
   if (device) {
     device.localPath = payload.localPath;
     device.downloadStatus = "χειροκίνητα · " + payload.fileName;
-    markDeviceProgress(device.serviceAccountId, { logsDownloaded: true });
-    noteDeskLogs(device.serviceAccountId);
+    device.slicesCaptured = true;
+    captureDeviceSlices(device);
   }
   renderDownload();
   setDlLog("Το " + payload.fileName + " μπήκε χειροκίνητα για " + id + ".");
@@ -3064,14 +3241,14 @@ async function openLogSlice(button) {
 function renderDiagnosis() {
   const scopeIds = new Set(workingDevices().map((device) => device.serviceAccountId));
   const pending = needsIpRows().filter((row) => !scopeIds.size || scopeIds.has(row.immediate?.serviceAccountId));
-  const logs = workingDevices().filter((device) => device.localPath);
+  const logs = workingDevices().filter((device) => hasDeviceLog(device));
   if (!pending.length) {
-    reportReady = true;
+    reportReady = logsStoredForPending();
     dxBody.innerHTML = `
       <h2>Error report</h2>
       <p class="hint">${t("Δεν υπάρχει γραμμή για διάγνωση. Τα αυτόματα YES και NO είναι στο πόρισμα.")}</p>
       <div class="actions">
-        <button type="button" class="primary" onclick="goToStep(5)">${t("Πόρισμα")}</button>
+        <button type="button" class="primary" onclick="goToStep(5)" ${canOpenFindings() ? "" : "disabled"}>${t("Πόρισμα")}</button>
       </div>
       <div class="actions actions-back">
         <button type="button" onclick="goToStep(3)">${t("Πίσω στα Logs")}</button>
@@ -3098,7 +3275,7 @@ function renderDiagnosis() {
       <button type="button" class="primary" id="run-report" onclick="runReporting()" ${logs.length ? "" : "disabled"}>${t("Reporting")}</button>
       <input id="other-note" placeholder="${t("ποιο είναι το σφάλμα")}" ${showManualChoice() ? "" : "hidden"}>
       <button type="button" id="other-manual" onclick="chooseManualReport()" ${showManualChoice() ? "" : "hidden"}>${t("Other")}</button>
-      <button type="button" class="primary" id="to-findings" onclick="goToStep(5)" ${devicesReadyForFindings().length ? "" : "disabled"}>${t("Πόρισμα")}</button>
+      <button type="button" class="primary" id="to-findings" onclick="goToStep(5)" ${canOpenFindings() ? "" : "disabled"}>${t("Πόρισμα")}</button>
     </div>
     <div class="actions actions-back">
       <button type="button" onclick="goToStep(3)">${t("Πίσω στα Logs")}</button>
@@ -3118,16 +3295,18 @@ function deviceLogGroups(pending, logs) {
 }
 
 function devicesReadyForFindings() {
-  return workingDevices().filter((device) => progressFor(device.serviceAccountId).errorReported);
+  return workingDevices().filter((device) => {
+    const progress = progressFor(device.serviceAccountId);
+    return progress.errorReported && progress.logsDownloaded;
+  });
 }
 
 function showManualChoice() {
   const waiting = workingDevices().filter((device) => !progressFor(device.serviceAccountId).errorReported);
-  if (!waiting.length) {
+  if (!waiting.length || !reportChecked) {
     return false;
   }
-  const hasLog = waiting.some((device) => device.localPath);
-  return !hasLog || reportChecked;
+  return waiting.some((device) => hasDeviceLog(device));
 }
 
 function reportStatusText() {
@@ -3162,7 +3341,7 @@ function paintReportActions() {
     note.hidden = !showOther;
   }
   if (findings) {
-    findings.disabled = devicesReadyForFindings().length === 0;
+    findings.disabled = !canOpenFindings();
   }
 }
 
@@ -3173,26 +3352,88 @@ async function loadDeviceLog(details, force = false) {
   details.dataset.loaded = "1";
   const host = details.querySelector(".device-slice-host");
   const id = details.dataset.device;
-  const device = devices.find((item) => sameAccount(item.serviceAccountId, id) && item.localPath);
+  const device = devices.find((item) => sameAccount(item.serviceAccountId, id));
   const rows = needsIpRows().filter((row) => sameAccount(row.immediate?.serviceAccountId, id));
-  if (!device || !host) {
-    if (host) {
-      host.innerHTML = `<p class="slice-miss">${t("Δεν υπάρχει log για αυτή τη συσκευή.")}</p>`;
-    }
+  if (!host) {
+    return;
+  }
+  if (!device?.localPath && !storedTransactionsHas(id)) {
+    host.innerHTML = `<p class="slice-miss">${t("Δεν υπάρχει log για αυτή τη συσκευή.")}</p>`;
     return;
   }
   const blocks = [];
   for (const row of rows) {
-    blocks.push(await fetchSliceBlock(device, row));
+    blocks.push(device?.localPath ? await fetchSliceBlock(device, row) : storedSliceFold(device || { serviceAccountId: id }, row));
   }
   host.innerHTML = blocks.join("") || `<p class="hint">${t("Δεν υπάρχει εκκρεμής συναλλαγή για τα logs που φορτώθηκαν.")}</p>`;
+  refreshLogsFlag(id);
+  paintReportActions();
+  renderPipeline();
 }
 
-async function fetchSliceBlock(device, row) {
+function storedTransactionsHas(id) {
+  const prefix = String(id || "").trim().toUpperCase() + "|";
+  for (const key of storedTransactions.keys()) {
+    if (key.startsWith(prefix)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function transactionTitle(row) {
+  const wholeFile = row.searchMode === "range" || (row.logService && row.logService !== "middleware");
+  const clockTime = clockForRow(row) || "";
+  const transactionId = row.immediate?.transactionId || "";
+  return wholeFile ? serviceLabel(row.logService) : (clockTime || transactionId || t("χωρίς ώρα"));
+}
+
+function transactionFold(title, inner, lineCount) {
+  return `
+    <details class="tx-log">
+      <summary class="mono">${escapeHtml(title)} · ${lineCount} ${t("γραμμές")}</summary>
+      ${inner}
+    </details>`;
+}
+
+function plainSliceHtml(text) {
+  return String(text || "").split("\n").map((line, index) => `
+    <div class="slice-line">
+      <span class="slice-no">${index + 1}</span>
+      <span class="slice-text">${escapeHtml(line)}</span>
+    </div>`).join("");
+}
+
+function parseFlow(value) {
+  if (!value) {
+    return null;
+  }
+  if (typeof value === "object") {
+    return value;
+  }
+  try {
+    return JSON.parse(value);
+  } catch {
+    return null;
+  }
+}
+
+function storedSliceFold(device, row) {
+  const title = transactionTitle(row);
+  const stored = storedTransactions.get(transactionStoreKey(device.serviceAccountId, transactionKey(row)));
+  if (!stored) {
+    return transactionFold(title, `<p class="slice-miss">${t("Δε βρέθηκε η συναλλαγή.")}</p>`, 0);
+  }
+  return transactionFold(title, `
+    <p class="hint">${escapeHtml(stored.logFileName || "")}</p>
+    ${renderFlow(parseFlow(stored.flowJson))}
+    <div class="slice-view">${plainSliceHtml(stored.body)}</div>`, stored.lineCount || 0);
+}
+
+async function fetchAndStoreSlice(device, row) {
   const transactionId = row.immediate?.transactionId || "";
   const clockTime = clockForRow(row) || "";
   const wholeFile = row.searchMode === "range" || (row.logService && row.logService !== "middleware");
-  const title = wholeFile ? serviceLabel(row.logService) : (clockTime || transactionId || t("χωρίς ώρα"));
   const response = await fetch("/api/logs/slice", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -3210,25 +3451,27 @@ async function fetchSliceBlock(device, row) {
   const deviated = (payload.flow?.deviations || []).length > 0;
   deviceSlices = deviceSlices.filter((item) => !(sameAccount(item.id, device.serviceAccountId) && item.tx === transactionId));
   deviceSlices.push({ id: device.serviceAccountId, tx: transactionId, errorKind, found: Boolean(payload.found), deviated });
-  if (!response.ok || !payload.found) {
-    return `
-      <section class="flow-reading">
-        <h3 class="mono">${escapeHtml(title)}</h3>
-        <p class="slice-miss">${escapeHtml(payload.message || t("Δε βρέθηκε η συναλλαγή."))}</p>
-      </section>`;
+  if (response.ok && payload.found) {
+    await storeTransactionLog(device, row, payload);
+  }
+  return payload;
+}
+
+async function fetchSliceBlock(device, row) {
+  const title = transactionTitle(row);
+  const payload = await fetchAndStoreSlice(device, row);
+  if (!payload?.found) {
+    return transactionFold(title, `<p class="slice-miss">${escapeHtml(payload?.message || t("Δε βρέθηκε η συναλλαγή."))}</p>`, 0);
   }
   const lines = (payload.lines || []).map((line) => `
     <div class="slice-line ${escapeHtml(line.role || "between")}">
       <span class="slice-no">${escapeHtml(line.lineNumber)}</span>
       <span class="slice-text">${escapeHtml(line.text || "")}</span>
     </div>`).join("");
-  return `
-    <section class="flow-reading">
-      <h3 class="mono">${escapeHtml(title)}</h3>
-      <p class="hint">${escapeHtml(payload.message || "")}</p>
-      ${renderFlow(payload.flow)}
-      <div class="slice-view">${lines}</div>
-    </section>`;
+  return transactionFold(title, `
+    <p class="hint">${escapeHtml(payload.message || "")}</p>
+    ${renderFlow(payload.flow)}
+    <div class="slice-view">${lines}</div>`, (payload.lines || []).length);
 }
 
 async function runReporting() {
@@ -3242,7 +3485,7 @@ async function runReporting() {
   if (status) {
     status.textContent = t("Reporting…");
   }
-  for (const details of document.querySelectorAll("#device-logs details")) {
+  for (const details of document.querySelectorAll("#device-logs details.device-log")) {
     if (batchMode && !batchSelection.has(details.dataset.device)) {
       continue;
     }
@@ -3276,7 +3519,7 @@ function chooseManualReport() {
     }
     return;
   }
-  const targets = workingDevices().filter((device) => !progressFor(device.serviceAccountId).errorReported);
+  const targets = workingDevices().filter((device) => hasDeviceLog(device) && !progressFor(device.serviceAccountId).errorReported);
   if (!targets.length) {
     return;
   }

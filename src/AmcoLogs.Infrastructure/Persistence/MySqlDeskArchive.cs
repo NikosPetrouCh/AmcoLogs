@@ -473,6 +473,81 @@ public sealed class MySqlDeskArchive
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    public async Task<IReadOnlyList<DeskTransactionLog>> ListTransactionLogsAsync(string? operatorName, string? network, CancellationToken cancellationToken = default)
+    {
+        var scope = DeskScope.TableKey(operatorName, network);
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var command = new MySqlCommand(
+            $"""
+            SELECT service_account_id, transaction_key, transaction_id, clock_time, log_file_name,
+                   line_start, line_end, line_count, body, flow_json, updated_at
+            FROM desk_transaction_log_{scope}
+            ORDER BY service_account_id, transaction_key;
+            """, connection);
+        var results = new List<DeskTransactionLog>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            results.Add(ReadTransactionLog(reader, operatorName, network));
+        }
+
+        return results;
+    }
+
+    public async Task UpsertTransactionLogAsync(DeskTransactionLog row, CancellationToken cancellationToken = default)
+    {
+        var scope = DeskScope.TableKey(row.Operator, row.Network);
+        row.ServiceAccountId = row.ServiceAccountId.Trim();
+        row.TransactionKey = row.TransactionKey.Trim();
+        row.Body = row.Body ?? "";
+        if (row.ServiceAccountId.Length == 0 || row.TransactionKey.Length == 0 || row.Body.Length == 0)
+        {
+            throw new InvalidOperationException("Χρειάζονται η συσκευή και η συναλλαγή.");
+        }
+
+        if (row.TransactionKey.Length > 128)
+        {
+            row.TransactionKey = row.TransactionKey[..128];
+        }
+
+        if (row.Body.Length > 1_500_000)
+        {
+            throw new InvalidOperationException("Η συναλλαγή είναι μεγαλύτερη από το όριο αποθήκευσης.");
+        }
+
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var command = new MySqlCommand(
+            $"""
+            INSERT INTO desk_transaction_log_{scope} (
+                service_account_id, transaction_key, transaction_id, clock_time, log_file_name,
+                line_start, line_end, line_count, body, flow_json, updated_at)
+            VALUES (
+                @device, @key, @tx, @clock, @file, @start, @end, @count, @body, @flow, @updated)
+            ON DUPLICATE KEY UPDATE
+                transaction_id = VALUES(transaction_id),
+                clock_time = VALUES(clock_time),
+                log_file_name = VALUES(log_file_name),
+                line_start = VALUES(line_start),
+                line_end = VALUES(line_end),
+                line_count = VALUES(line_count),
+                body = VALUES(body),
+                flow_json = VALUES(flow_json),
+                updated_at = VALUES(updated_at);
+            """, connection);
+        command.Parameters.AddWithValue("@device", row.ServiceAccountId);
+        command.Parameters.AddWithValue("@key", row.TransactionKey);
+        command.Parameters.AddWithValue("@tx", (object?)NullIfEmpty(row.TransactionId) ?? DBNull.Value);
+        command.Parameters.AddWithValue("@clock", (object?)NullIfEmpty(row.ClockTime) ?? DBNull.Value);
+        command.Parameters.AddWithValue("@file", (object?)NullIfEmpty(row.LogFileName) ?? DBNull.Value);
+        command.Parameters.AddWithValue("@start", (object?)row.LineStart ?? DBNull.Value);
+        command.Parameters.AddWithValue("@end", (object?)row.LineEnd ?? DBNull.Value);
+        command.Parameters.AddWithValue("@count", row.LineCount);
+        command.Parameters.Add("@body", MySqlDbType.MediumText).Value = row.Body;
+        command.Parameters.AddWithValue("@flow", (object?)NullIfEmpty(row.FlowJson) ?? DBNull.Value);
+        command.Parameters.AddWithValue("@updated", DateTime.UtcNow);
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     private async Task<MySqlConnection> OpenAsync(CancellationToken cancellationToken)
     {
         var settings = _connections.Load() ?? throw new InvalidOperationException("Δεν υπάρχει ενεργή σύνδεση MySQL.");
@@ -582,8 +657,8 @@ public sealed class MySqlDeskArchive
         var txOrdinal = reader.GetOrdinal("transaction_date");
         return new DeskCaseLine
         {
-            Id = Guid.Parse(reader.GetString("id")),
-            CaseId = Guid.Parse(reader.GetString("case_id")),
+            Id = reader.GetGuid(reader.GetOrdinal("id")),
+            CaseId = reader.GetGuid(reader.GetOrdinal("case_id")),
             RowNumber = reader.GetInt32("row_number"),
             ServiceAccountId = reader.IsDBNull(reader.GetOrdinal("service_account_id")) ? null : reader.GetString("service_account_id"),
             FaultType = reader.IsDBNull(reader.GetOrdinal("fault_type")) ? null : reader.GetString("fault_type"),
@@ -608,7 +683,7 @@ public sealed class MySqlDeskArchive
         var occurred = reader.GetDateTime("occurred_on");
         return new DeskErrorEntry
         {
-            Id = Guid.Parse(reader.GetString("id")),
+            Id = reader.GetGuid(reader.GetOrdinal("id")),
             ServiceAccountId = reader.GetString("service_account_id"),
             ErrorKind = reader.GetString("error_kind"),
             Note = reader.IsDBNull(reader.GetOrdinal("note")) ? null : reader.GetString("note"),
@@ -633,6 +708,28 @@ public sealed class MySqlDeskArchive
             Operator = operatorName ?? "OSETH",
             Network = network
         };
+
+    private static DeskTransactionLog ReadTransactionLog(MySqlDataReader reader, string? operatorName, string? network)
+    {
+        var startOrdinal = reader.GetOrdinal("line_start");
+        var endOrdinal = reader.GetOrdinal("line_end");
+        return new DeskTransactionLog
+        {
+            ServiceAccountId = reader.GetString("service_account_id"),
+            TransactionKey = reader.GetString("transaction_key"),
+            TransactionId = reader.IsDBNull(reader.GetOrdinal("transaction_id")) ? null : reader.GetString("transaction_id"),
+            ClockTime = reader.IsDBNull(reader.GetOrdinal("clock_time")) ? null : reader.GetString("clock_time"),
+            LogFileName = reader.IsDBNull(reader.GetOrdinal("log_file_name")) ? null : reader.GetString("log_file_name"),
+            LineStart = reader.IsDBNull(startOrdinal) ? null : reader.GetInt32(startOrdinal),
+            LineEnd = reader.IsDBNull(endOrdinal) ? null : reader.GetInt32(endOrdinal),
+            LineCount = reader.GetInt32("line_count"),
+            Body = reader.GetString("body"),
+            FlowJson = reader.IsDBNull(reader.GetOrdinal("flow_json")) ? null : reader.GetString("flow_json"),
+            UpdatedAt = reader.GetDateTime("updated_at"),
+            Operator = operatorName ?? "OSETH",
+            Network = network
+        };
+    }
 
     private static string? ResultCode(string? raw)
     {
