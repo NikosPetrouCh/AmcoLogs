@@ -23,11 +23,7 @@ OSETH, στήλες: `ServiceAccountID`, `RRN`, `Amount`, `EticketTransactionRes
 - τύπος 03, και τύπος 02 με ποσό 0,02: αυτόματο YES
 - άλλος τύπος 02: χρειάζεται IP και logs
 
-ΟΑΣΑ, στήλες: κωδικός τερματικού, ημερομηνία συναλλαγής, ποσό, κωδ. κατάστασης. Το CTVM, η IP, το τερματικό και ο σταθμός βγαίνουν από το `src/AmcoLogs.Web/data/Ips_Oasa.json`:
-
-```json
-[{ "terminal": "12345", "ctvm": "CTVM36246554", "ip": "10.249.16.43", "station": "Σύνταγμα" }]
-```
+ΟΑΣΑ, στήλες: κωδικός τερματικού, ημερομηνία συναλλαγής, ποσό, κωδ. κατάστασης. Το CTVM, η IP και ο σταθμός βγαίνουν από `Ips_Oasa_Metro.json` ή `Ips_Oasa_Tram.json`. Το Excel του ΟΑΣΑ μπαίνει στο METRO. Το τραμ δεν έχει Excel.
 
 Ο τύπος συσκευής βγαίνει από το CTVM: ψηφία που ξεκινούν από 36 είναι σταθερό, από 4 κινητό.
 
@@ -41,11 +37,14 @@ OSETH, στήλες: `ServiceAccountID`, `RRN`, `Amount`, `EticketTransactionRes
 
 ## IPs
 
-- `Ips_TVM360.json` — σταθερά OSETH
-- `Ips_Mobile.json` — κινητά OSETH
-- `Ips_Oasa.json` — ΟΑΣΑ, με σταθμό και τερματικό
+Όλα τα αρχεία είναι στο `src/AmcoLogs.Web/data/` και φορτώνονται μόνα τους με το άνοιγμα:
 
-Το JSON κερδίζει τη βάση, εκτός αν η γραμμή είναι `source = manual`. Χωρίς MySQL η χειροκίνητη IP μένει για τη συνεδρία.
+- `Ips_TVM360.json` — σταθερά OSETH, `{ "CTVM…": "10.x.x.x" }`
+- `Ips_Mobile.json` — κινητά OSETH, `vehicle`, `ctvm`, `ip`
+- `Ips_Oasa_Metro.json` — μετρό, `station`, `ctvmNumber`, `serviceAccountId`, `routerIp`
+- `Ips_Oasa_Tram.json` — τραμ, το ίδιο σχήμα
+
+Στο CTVM IPs φαίνονται αμέσως, ακόμη και με τη MySQL κλειστή. Όταν η βάση συνδεθεί, περνούν και εκεί. Χειροκίνητη γραμμή (`source = manual`) δεν αντικαθίσταται από το αρχείο. Στο κινητό του OSETH, όταν η IP αποθηκευτεί στη βάση, γράφεται και πίσω στο `Ips_Mobile.json`.
 
 ## Logs
 
@@ -77,15 +76,23 @@ OSETH, στήλες: `ServiceAccountID`, `RRN`, `Amount`, `EticketTransactionRes
 - `src/AmcoLogs.Web/data/flow/oseth/archetype.txt`
 - `src/AmcoLogs.Web/data/flow/oasa/archetype.txt`
 
-Τα βήματα μπαίνουν με τη σειρά. Αν από το log λείπουν βήματα του αρχέτυπου, η κατηγορία βγαίνει από `error_report_oseth.txt` ή `error_report_oasa.txt`. Κάθε κατηγορία ξεκινά με `κωδικός | Ετικέτα` και από κάτω τα βήματα που, όταν λείπουν, την δείχνουν. Οι γραμμές με `#` αγνοούνται.
+Τα βήματα μπαίνουν με τη σειρά. Αν από το log λείπουν βήματα του αρχέτυπου, η κατηγορία βγαίνει από `error_report_oseth.txt` ή `error_report_oasa.txt`. Κάθε κατηγορία ξεκινά με `κωδικός | Ετικέτα` και από κάτω τα βήματα που, όταν λείπουν, την δείχνουν. Οι γραμμές με `#`, `//` ή `>>` αγνοούνται.
 
 ## Βάση
 
 Σύνδεση από Database → Connection. Το αρχείο είναι ανά μηχάνημα: `%LocalAppData%\AmcoLogs\mysql-connection.json`.
 
-Αριστερά, με τη σειρά: General, Error reports, CTVM IPs. Μέσα σε κάθε ένα μπαίνεις σε OSETH ή OASA. Ο OASA έχει METRO και μετά TRAM. Το TRAM δεν έχει Excel.
+Αριστερά: General, Error reports, CTVM IPs, Connection.
 
-Χωρίς MySQL η διερεύνηση μένει στη συνεδρία. Το μήνυμα είναι «Η MySQL δεν είναι συνδεδεμένη.»
+Το General ανοίγει σε τέσσερις φακέλους: Oseth excel, Oasa excel, Devices Oseth, Devices Oasa. Το Oasa excel είναι τα Daily Exceptions του METRO. Το Devices Oasa ζητάει πρώτα TRAM ή METRO.
+
+Τα Error reports ανοίγουν σε τέσσερις: κατά συσκευή OSETH, κατά τύπο σφάλματος OSETH, κατά συσκευή OASA, κατά τύπο σφάλματος OASA. Στον OASA διαλέγεις μετά TRAM ή METRO.
+
+Κάθε Excel γράφεται μία φορά. Κάθε συσκευή έχει μία διερεύνηση ανά ημέρα. Οι ημερομηνίες είναι `dd/mm/yyyy`. Αν το Excel δεν έδωσε ημερομηνία, τη γράφεις στο πεδίο του.
+
+Από τις συσκευές ενός Excel, ή από τη λίστα συσκευών, το **Συνέχεια** ανοίγει το βήμα που λείπει. Αν έχουν κλείσει και τα πέντε βήματα, φαίνεται **Ολοκληρώθηκε** και τα **Αποτελέσματα** είναι μόνο για ανάγνωση.
+
+Χωρίς MySQL η διερεύνηση μένει στη συνεδρία. Οι IP των JSON φαίνονται έτσι κι αλλιώς. Το μήνυμα για τη βάση είναι «Η MySQL δεν είναι συνδεδεμένη.»
 
 ## Πώς το τρέχεις
 
