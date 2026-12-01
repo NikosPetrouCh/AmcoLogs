@@ -7,26 +7,26 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/css/app.css?v=27">
+  <link rel="stylesheet" href="/css/app.css?v=43">
 </head>
 <body>
   <div class="app">
     <aside class="rail">
-      <div class="brand">
+      <button type="button" class="brand" id="home-brand">
         <span class="brand-mark">AL</span>
-        <div class="brand-text">
+        <span class="brand-text">
           <strong class="brand-wordmark">AmcoLogs</strong>
           <small>CTVM log desk</small>
-        </div>
-      </div>
+        </span>
+      </button>
 
       <ol class="pipeline">
         <li data-step="1" class="active">
           <button type="button" class="pipeline-btn" data-step="1">
             <span class="step">1</span>
             <div>
-                <strong>Data Entry</strong>
-            <small>File or Device</small>
+                <strong data-i18n="Εισαγωγή συσκευών">Εισαγωγή συσκευών</strong>
+            <small data-i18n="Κάθε συσκευή">Κάθε συσκευή</small>
             </div>
           </button>
         </li>
@@ -34,8 +34,8 @@
           <button type="button" class="pipeline-btn" data-step="2">
             <span class="step">2</span>
             <div>
-              <strong>IPs</strong>
-              <small>Ips_TVM360 + Ips_Mobile</small>
+              <strong>Ping</strong>
+              <small data-i18n="Αντιστοίχιση IP">Αντιστοίχιση IP</small>
             </div>
           </button>
         </li>
@@ -44,7 +44,7 @@
             <span class="step">3</span>
             <div>
               <strong>Logs</strong>
-              <small>scp -P 8022 ή drop</small>
+              <small data-i18n="Κατέβασμα">Κατέβασμα</small>
             </div>
           </button>
         </li>
@@ -52,7 +52,16 @@
           <button type="button" class="pipeline-btn" data-step="4">
             <span class="step">4</span>
             <div>
-              <strong>Πόρισμα</strong>
+              <strong data-i18n="Διάγνωση">Διάγνωση</strong>
+              <small data-i18n="Σφάλμα">Σφάλμα</small>
+            </div>
+          </button>
+        </li>
+        <li data-step="5">
+          <button type="button" class="pipeline-btn" data-step="5">
+            <span class="step">5</span>
+            <div>
+              <strong data-i18n="Πόρισμα">Πόρισμα</strong>
               <small>YES · NO</small>
             </div>
           </button>
@@ -64,32 +73,38 @@
         <button type="button" class="db-link" data-db="general">General</button>
         <button type="button" class="db-link" data-db="errors">Error reports</button>
         <button type="button" class="db-link" data-db="ips">CTVM IPs</button>
-        <p id="db-dot" class="db-dot">MySQL offline</p>
+        <button type="button" class="db-link connection-side" data-db="connection">
+          Connection
+          <span id="db-dot" class="db-dot offline">offline</span>
+        </button>
       </nav>
     </aside>
 
     <main class="stage">
       <header class="stage-head">
         <div>
-          <p id="kicker" class="kicker">Βήμα 1 από 4</p>
-          <h1 id="stage-title">Data Entry</h1>
+          <p id="kicker" class="kicker">Βήμα 1 από 5</p>
+          <h1 id="stage-title">Εισαγωγή συσκευών</h1>
           <p id="stage-lede" class="lede" hidden></p>
+        </div>
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button type="button" data-lang="el">ΕΛ</button>
+          <button type="button" data-lang="en">EN</button>
         </div>
       </header>
 
       <section id="step-excel">
         <div id="entry-choice" class="entry-choice">
           <button type="button" class="result-card" data-entry="exceptions">
-            <strong>Daily Exceptions</strong>
-            <p class="result-meta">Excel file</p>
+            <strong data-i18n="Daily Exceptions">Daily Exceptions</strong>
+            <p class="result-meta" data-i18n="Αρχείο Excel">Αρχείο Excel</p>
           </button>
           <button type="button" class="result-card" data-entry="device">
-            <strong>Device investigation</strong>
-            <p class="result-meta">One CTVM</p>
+            <strong data-i18n="Device investigation">Device investigation</strong>
+            <p class="result-meta" data-i18n="Μία συσκευή">Μία συσκευή</p>
           </button>
         </div>
         <div id="entry-work" hidden>
-          <button type="button" id="entry-back" class="desk-up">Back</button>
           <div class="entry-grid">
             <section id="entry-device" class="panel-block entry-card" hidden>
               <h2>Device investigation</h2>
@@ -97,25 +112,25 @@
               <label>CTVM
                 <input name="ctvm" required placeholder="CTVM36246554" autocomplete="off">
               </label>
-              <label>Φορέας
+              <label><span data-i18n="Φορέας">Φορέας</span>
                 <select name="operator">
                   <option value="OSETH">OSETH</option>
                   <option value="OASA">OASA</option>
                 </select>
               </label>
-              <label id="device-network" hidden>Δίκτυο, μέσα στον OASA
+              <label id="device-network" hidden><span data-i18n="Δίκτυο, μέσα στον OASA">Δίκτυο, μέσα στον OASA</span>
                 <select name="network">
                   <option value="TRAM">TRAM</option>
                   <option value="METRO">METRO</option>
                 </select>
               </label>
-              <label>Τύπος σφάλματος
-                <input name="faultType" placeholder="προαιρετικό" autocomplete="off">
+              <label><span data-i18n="Τύπος σφάλματος">Τύπος σφάλματος</span>
+                <input name="faultType" data-i18n-placeholder="προαιρετικό" placeholder="προαιρετικό" autocomplete="off">
               </label>
-              <label>Αναζήτηση
+              <label><span data-i18n="Αναζήτηση">Αναζήτηση</span>
                 <select name="searchMode" id="device-search-mode">
-                  <option value="transaction">Μία συναλλαγή</option>
-                  <option value="range">Εύρος ημερομηνιών</option>
+                  <option value="transaction" data-i18n="Μία συναλλαγή">Μία συναλλαγή</option>
+                  <option value="range" data-i18n="Εύρος ημερομηνιών">Εύρος ημερομηνιών</option>
                 </select>
               </label>
               <label>Service
@@ -127,32 +142,34 @@
                   <option value="frontman.service">frontman.service</option>
                 </select>
               </label>
-              <label id="device-log-date">Ημερομηνία log
+              <label id="device-log-date"><span data-i18n="Ημερομηνία log">Ημερομηνία log</span>
                 <input name="logDate" type="date">
               </label>
-              <label id="device-clock">Ώρα συναλλαγής
+              <label id="device-clock"><span data-i18n="Ώρα συναλλαγής">Ώρα συναλλαγής</span>
                 <input name="clockTime" placeholder="08:23" inputmode="numeric" autocomplete="off">
               </label>
-              <label id="device-range-from" hidden>Από
+              <label id="device-range-from" hidden><span data-i18n="Από">Από</span>
                 <input name="rangeFrom" type="date">
               </label>
-              <label id="device-range-until" hidden>Έως
+              <label id="device-range-until" hidden><span data-i18n="Έως">Έως</span>
                 <input name="rangeUntil" type="date">
               </label>
-              <label id="device-grep" hidden>Log για grep
-                <input name="grepText" placeholder="το κείμενο που ψάχνεις" autocomplete="off">
+              <label id="device-grep" hidden><span data-i18n="Log για grep">Log για grep</span>
+                <input name="grepText" data-i18n-placeholder="το κείμενο που ψάχνεις" placeholder="το κείμενο που ψάχνεις" autocomplete="off">
               </label>
-              <button type="submit">Καταχώρηση</button>
+              <button type="submit" data-i18n="Καταχώρηση">Καταχώρηση</button>
             </form>
             <p id="device-entry-error" class="status-line error" hidden></p>
+            <button type="button" class="desk-up entry-back entry-back-bottom" data-i18n="Πίσω στην εισαγωγή">Πίσω στην εισαγωγή</button>
             </section>
             <section id="entry-file" class="panel-block entry-card" hidden>
               <h2>Daily Exceptions</h2>
             <section id="dropzone" class="dropzone">
               <input id="file-input" type="file" accept=".xlsx,.xlsm" hidden>
-              <p class="drop-title">Drop Excel εδώ</p>
-              <p class="drop-copy">ή <button type="button" id="browse">επίλεξε αρχείο</button> · .xlsx</p>
+              <p class="drop-title" data-i18n="Drop Excel εδώ">Drop Excel εδώ</p>
+              <p class="drop-copy"><span data-i18n="ή">ή</span> <button type="button" id="browse" data-i18n="επίλεξε αρχείο">επίλεξε αρχείο</button> · .xlsx</p>
             </section>
+            <button type="button" class="desk-up entry-back entry-back-bottom" data-i18n="Πίσω στην εισαγωγή">Πίσω στην εισαγωγή</button>
             </section>
           </div>
         </div>
@@ -170,29 +187,31 @@
         <section id="dl-body" class="panel-block"></section>
       </section>
 
+      <section id="step-diagnosis" hidden>
+        <section id="dx-body" class="panel-block"></section>
+      </section>
+
       <section id="step-process" hidden>
         <section id="pr-body" class="panel-block"></section>
       </section>
 
       <section id="db-view" hidden>
-        <section class="panel-block db-connect">
-          <p id="db-status" class="db-status pending">Checking MySQL…</p>
-          <details>
-            <summary>Connection</summary>
-            <form id="db-form" class="db-form">
-              <label>Host <input name="host" value="localhost" autocomplete="off"></label>
-              <label>Port <input name="port" type="number" value="3306"></label>
-              <label>User <input name="user" value="root" autocomplete="off"></label>
-              <label>Password <input name="password" type="password" autocomplete="current-password"></label>
-              <label>Database <input name="database" value="amco_logs" autocomplete="off"></label>
-              <button type="submit">Connect and create database</button>
-            </form>
-          </details>
+        <section id="db-connection" class="panel-block db-connect" hidden>
+          <p id="db-status" class="db-status pending" data-i18n="Έλεγχος MySQL…">Έλεγχος MySQL…</p>
+          <form id="db-form" class="db-form">
+            <label>Host <input name="host" value="localhost" autocomplete="off"></label>
+            <label>Port <input name="port" type="number" value="3306"></label>
+            <label>User <input name="user" value="root" autocomplete="off"></label>
+            <label>Password <input name="password" type="password" autocomplete="current-password"></label>
+            <label>Database <input name="database" value="amco_logs" autocomplete="off"></label>
+            <button type="submit" data-i18n="Σύνδεση και δημιουργία βάσης">Σύνδεση και δημιουργία βάσης</button>
+          </form>
         </section>
         <section id="db-body" class="panel-block"></section>
       </section>
     </main>
   </div>
-  <script src="/js/app.js?v=47"></script>
+  <script src="/js/i18n.js?v=11"></script>
+  <script src="/js/app.js?v=71"></script>
 </body>
 </html>

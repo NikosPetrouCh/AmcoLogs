@@ -38,22 +38,74 @@ dbBody.addEventListener("click", (event) => {
     resumeBatch(resume.dataset.resumeBatch);
     return;
   }
+  const openCaseDevices = event.target.closest("[data-desk-open]");
+  if (openCaseDevices) {
+    deskCaseFocus = openCaseDevices.dataset.deskOpen;
+    deskResultLines = null;
+    renderDatabase();
+    return;
+  }
+  const closeDesk = event.target.closest("[data-desk-close]");
+  if (closeDesk) {
+    if (deskResultLines) {
+      deskResultLines = null;
+    } else {
+      deskCaseFocus = null;
+    }
+    renderDatabase();
+    return;
+  }
+  const viewResult = event.target.closest("[data-desk-view]");
+  if (viewResult) {
+    showDeskResult(viewResult.dataset.deskView, viewResult.dataset.deskDevice, viewResult.dataset.deskDay);
+    return;
+  }
+  const continueDevice = event.target.closest("[data-desk-continue]");
+  if (continueDevice) {
+    continueDeskDevice(continueDevice.dataset.deskContinue, continueDevice.dataset.deskDevice, continueDevice.dataset.deskDay);
+    return;
+  }
   const up = event.target.closest("[data-desk-up]");
   if (up) {
-    if (currentView === "general" && generalMode) {
-      generalMode = null;
-    } else if (currentView === "errors" && errorView) {
-      errorView = null;
-    } else if (deskOperator === "OASA" && deskNetwork) {
+    if (currentView === "ips") {
+      if (deskOperator === "OASA" && deskNetwork) {
+        deskNetwork = null;
+      } else {
+        deskOperator = null;
+        deskNetwork = null;
+      }
+    } else if (deskOperator === "OASA" && deskNetwork && (currentView === "errors" || generalMode === "devices")) {
       deskNetwork = null;
-      generalMode = null;
-      errorView = null;
     } else {
       deskOperator = null;
       deskNetwork = null;
       generalMode = null;
       errorView = null;
     }
+    deskCaseFocus = null;
+    deskResultLines = null;
+    renderDatabase();
+    return;
+  }
+  const shelf = event.target.closest("[data-desk-shelf]");
+  if (shelf) {
+    const [operator, kind] = shelf.dataset.deskShelf.split("-");
+    deskOperator = operator === "oasa" ? "OASA" : "OSETH";
+    generalMode = kind === "excel" ? "exceptions" : "devices";
+    deskNetwork = deskOperator === "OASA" && generalMode === "exceptions" ? "METRO" : null;
+    errorView = null;
+    deskCaseFocus = null;
+    deskResultLines = null;
+    renderDatabase();
+    return;
+  }
+  const reportShelf = event.target.closest("[data-error-shelf]");
+  if (reportShelf) {
+    const [operator, view] = reportShelf.dataset.errorShelf.split("-");
+    deskOperator = operator === "oasa" ? "OASA" : "OSETH";
+    errorView = view;
+    generalMode = null;
+    deskNetwork = null;
     renderDatabase();
     return;
   }
@@ -69,8 +121,10 @@ dbBody.addEventListener("click", (event) => {
   const network = event.target.closest("[data-desk-network]");
   if (network) {
     deskNetwork = network.dataset.deskNetwork;
-    generalMode = null;
-    errorView = null;
+    if (currentView === "ips") {
+      generalMode = null;
+      errorView = null;
+    }
     renderDatabase();
     return;
   }
@@ -94,7 +148,18 @@ dbBody.addEventListener("click", (event) => {
 dbBody.addEventListener("change", (event) => {
   const target = event.target;
   if (target.dataset.caseDate) {
-    patchDeskCase(target.dataset.caseDate, { hasFileDate: true, fileDate: target.value || null });
+    const iso = isoFromDisplay(target.value);
+    const note = document.querySelector("#desk-date-status");
+    if (String(target.value || "").trim() && !iso) {
+      if (note) {
+        note.textContent = t("Γράψε την ημερομηνία ως dd/mm/yyyy.");
+      }
+      return;
+    }
+    if (note) {
+      note.textContent = "";
+    }
+    patchDeskCase(target.dataset.caseDate, { hasFileDate: true, fileDate: iso });
   } else if (target.dataset.caseFault) {
     patchDeskCase(target.dataset.caseFault, { hasFaultType: true, faultType: target.value });
   } else if (target.dataset.caseConclusion) {
@@ -113,8 +178,10 @@ const stageLede = document.querySelector("#stage-lede");
 const stepExcel = document.querySelector("#step-excel");
 const stepIps = document.querySelector("#step-ips");
 const stepDownload = document.querySelector("#step-download");
+const stepDiagnosis = document.querySelector("#step-diagnosis");
 const ipBody = document.querySelector("#ip-body");
 const dlBody = document.querySelector("#dl-body");
+const dxBody = document.querySelector("#dx-body");
 const prBody = document.querySelector("#pr-body");
 const stepProcess = document.querySelector("#step-process");
 const deviceEntry = document.querySelector("#device-entry");
@@ -132,7 +199,12 @@ document.querySelector("#entry-choice").addEventListener("click", (event) => {
     showEntryKind(card.dataset.entry);
   }
 });
-document.querySelector("#entry-back").addEventListener("click", () => showEntryKind(null));
+document.querySelector("#step-excel").addEventListener("click", (event) => {
+  if (event.target.closest(".entry-back")) {
+    returnHome();
+  }
+});
+document.querySelector("#home-brand").addEventListener("click", () => returnHome());
 
 function showEntryKind(kind) {
   const choice = document.querySelector("#entry-choice");
@@ -143,46 +215,96 @@ function showEntryKind(kind) {
   document.querySelector("#entry-file").hidden = kind !== "exceptions";
 }
 
-const STEP_COPY = {
-  1: {
-    kicker: "Βήμα 1 από 4",
-    title: "Εισαγωγή",
-    lede: ""
-  },
-  2: {
-    kicker: "Βήμα 2 από 4",
-    title: "Εύρεση IP",
-    lede: "Οι αντιστοιχίες CTVM → IP → όχημα έρχονται από τα δύο JSON. Ό,τι λείπει το γράφεις χειροκίνητα και μένει στη βάση CTVM IPs."
-  },
-  3: {
-    kicker: "Βήμα 3 από 4",
-    title: "Logs",
-    lede: "Κατέβασμα μόνο για συσκευές που απάντησαν στο ping. Σταθερά έρχεται το nlog. Κινητά κάνουν sudo zip και κατεβαίνει το zip, στο Desktop\\Amco files\\κωδικός συσκευής."
-  },
-  4: {
-    kicker: "Βήμα 4 από 4",
-    title: "Πόρισμα",
-    lede: "Εδώ κλείνει το αρχείο: YES ή NO. Αυτόματο YES είναι ο τύπος 03 και ο τύπος 02 με ποσό 0,02."
-  }
+function returnHome() {
+  importedRows = [];
+  devices = [];
+  fileName = "";
+  importProfile = "OSETH";
+  entryOperator = null;
+  entryNetwork = null;
+  currentBatchId = null;
+  investigationDevices = [];
+  selectedInvestigationDeviceId = null;
+  selectedServiceAccountId = null;
+  deviceWorkflowActive = false;
+  reachedIps = false;
+  reachedLogs = false;
+  reachedDiagnosis = false;
+  reportReady = false;
+  reportChecked = false;
+  reportManual = false;
+  deviceSlices = [];
+  lastFindings = [];
+  deviceProgress = {};
+  batchMode = false;
+  batchSelection = new Set();
+  findingsDeviceIds = null;
+  activeCaseId = null;
+  activeCaseLines = [];
+  currentStep = 1;
+  currentView = "flow";
+  dropzone.classList.remove("compact");
+  fileInput.value = "";
+  document.querySelector("#entry-file").classList.remove("filed");
+  deviceEntry.reset();
+  syncEntryNetwork();
+  syncDeviceSearch();
+  setDeviceError("");
+  summary.hidden = true;
+  summary.innerHTML = "";
+  categories.hidden = true;
+  categories.innerHTML = "";
+  selection.hidden = true;
+  selection.innerHTML = "";
+  statusLine.hidden = true;
+  statusLine.textContent = "";
+  statusLine.classList.remove("error");
+  showEntryKind(null);
+  renderApp();
+}
+
+const STEP_LEDE = {
+  2: "Ping και αντιστοίχιση CTVM σε IP. Ό,τι λείπει το γράφεις χειροκίνητα και μένει στη βάση CTVM IPs.",
+  3: "Κατέβασμα μόνο για συσκευές που απάντησαν στο ping. Σταθερά έρχεται το nlog. Κινητά κάνουν sudo zip και κατεβαίνει το zip, στο Desktop\\Amco files\\κωδικός συσκευής.",
+  4: "Η συναλλαγή ανοίγει μέσα στο log και συγκρίνεται με το αρχέτυπο του φορέα.",
+  5: "Εδώ κλείνει το αρχείο: YES ή NO. Αυτόματο YES είναι ο τύπος 03 και ο τύπος 02 με ποσό 0,02."
 };
 
-const DB_COPY = {
-  errors: {
-    kicker: "Database",
-    title: "Error reports",
-    lede: "Κάθε καταχώρηση είναι μία συσκευή, ένας τύπος σφάλματος και η ημερομηνία της. Φαίνεται ανά συσκευή ή ανά τύπο."
-  },
-  ips: {
-    kicker: "Database",
-    title: "CTVM IPs",
-    lede: "Αντιστοιχίες από Ips_TVM360.json, Ips_Mobile.json και ό,τι πέρασες χειροκίνητα (CTVM, IP, όχημα)."
-  },
-  general: {
-    kicker: "Database",
-    title: "General",
-    lede: "Μπαίνεις στο OSETH ή στον OASA. Μέσα στον OASA είναι το TRAM και το METRO. Το Excel είναι τα Daily Exceptions. Το τραμ έχει μόνο Devices."
-  }
+const STEP_TITLE = {
+  1: "Εισαγωγή συσκευών",
+  2: "Ping",
+  3: "Logs",
+  4: "Διάγνωση",
+  5: "Πόρισμα"
 };
+
+function stepCopy(step) {
+  return {
+    kicker: tFill("Βήμα {n} από 5", { n: step }),
+    title: t(STEP_TITLE[step]),
+    lede: STEP_LEDE[step] ? t(STEP_LEDE[step]) : ""
+  };
+}
+
+function databaseCopy(view) {
+  const ledes = {
+    errors: "Τέσσερις φάκελοι: κατά συσκευή και κατά τύπο σφάλματος, χωριστά για OSETH και για OASA. Στον OASA διαλέγεις TRAM ή METRO.",
+    ips: "Αντιστοιχίες από Ips_TVM360.json, Ips_Mobile.json και ό,τι πέρασες χειροκίνητα (CTVM, IP, όχημα).",
+    general: "Τέσσερις φάκελοι: Oseth excel, Oasa excel, Devices Oseth και Devices Oasa. Το Excel του OASA είναι το METRO. Στις συσκευές του OASA διαλέγεις TRAM ή METRO.",
+    connection: "Η σύνδεση μένει σε αυτό το μηχάνημα. Το online και το offline φαίνονται πάνω στο κουμπί."
+  };
+  const titles = {
+    errors: "Error reports",
+    ips: "CTVM IPs",
+    general: "General",
+    connection: "Connection"
+  };
+  return {
+    kicker: "Database",
+    title: titles[view],
+    lede: t(ledes[view] || "")
+  };
+}
 
 let currentStep = 1;
 let currentView = "flow";
@@ -199,12 +321,25 @@ let activeCaseId = null;
 let activeCaseLines = [];
 let devices = [];
 let reachedIps = false;
+let reachedLogs = false;
+let reachedDiagnosis = false;
+let reportReady = false;
+let reportChecked = false;
+let reportManual = false;
+let deviceSlices = [];
 let lastFindings = [];
+let deviceProgress = {};
+let batchMode = false;
+let batchSelection = new Set();
+let findingsDeviceIds = null;
 let generalDay = null;
 let generalBatchId = null;
+let deskCaseFocus = null;
+let deskResultLines = null;
 let currentBatchId = null;
 let investigationDevices = [];
 let selectedInvestigationDeviceId = null;
+let selectedServiceAccountId = null;
 let deviceWorkflowActive = false;
 
 browse.addEventListener("click", () => fileInput.click());
@@ -260,7 +395,7 @@ document.querySelector(".db-nav").addEventListener("click", (event) => {
 dbForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   const data = Object.fromEntries(new FormData(dbForm).entries());
-  setDbStatus("pending", "Σύνδεση...");
+  setDbStatus("pending", t("Σύνδεση..."));
   const response = await fetch("/api/database/connect", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -313,7 +448,6 @@ async function uploadExcel(file) {
   await renderImport(payload);
 }
 
-console.log("Excel payload saved:", payload.saved);
 async function renderImport(payload) {
   const importData = payload.import;
     currentBatchId = payload.saved?.batchId || null;
@@ -329,24 +463,35 @@ async function renderImport(payload) {
   importProfile = importData.profile || "OSETH";
   fileName = importData.fileName;
   refreshDevices();
-  dropzone.classList.add("compact");
+  dropzone.classList.remove("compact");
+  document.querySelector("#entry-choice").hidden = true;
+  document.querySelector("#entry-work").hidden = false;
+  document.querySelector("#entry-device").hidden = true;
+  document.querySelector("#entry-file").hidden = false;
+  document.querySelector("#entry-file").classList.add("filed");
   currentStep = 1;
   currentView = "flow";
   reachedIps = false;
+  reachedLogs = false;
+  reachedDiagnosis = false;
+  reportReady = false;
+  reportChecked = false;
+  reportManual = false;
+  deviceSlices = [];
   lastFindings = [];
+  findingsDeviceIds = null;
+  batchMode = false;
+  batchSelection = new Set();
 
-  const savedNote = payload.saved
-    ? `Στο General: ${payload.saved.title}. ${payload.saved.yesCount} YES, ${payload.saved.pendingCount} εκκρεμεί. ${payload.persistMessage || ""}`
-    : (payload.persistMessage || "Το αρχείο διαβάστηκε.");
   const warnings = (importData.warnings || []).join(" ");
-  setStatus(savedNote + (warnings ? " " + warnings : ""));
+  setStatus(() => {
+    const savedNote = payload.saved
+      ? `${t("Στο General:")} ${payload.saved.title}. ${payload.saved.yesCount} YES, ${payload.saved.pendingCount} ${t("εκκρεμεί")}. ${payload.persistMessage ? t(payload.persistMessage) : ""}`
+      : t(payload.persistMessage || "Το αρχείο διαβάστηκε.");
+    return savedNote + (warnings ? " " + warnings : "");
+  });
 
-  summary.hidden = false;
-  const profileLabel = importProfile === "OASA" ? "ΟΑΣΑ" : "OSETH";
-  summary.innerHTML = `
-    <h2>${escapeHtml(fileName)}</h2>
-    <p>${profileLabel} · ${countLabel(importedRows.length, "γραμμή", "γραμμές")}.${importProfile === "OASA" ? " Το CTVM και η IP βγαίνουν από τον κωδικό τερματικού." : " Η απόφαση YES ή NO φαίνεται στο πόρισμα."}</p>
-  `;
+  paintFileSummary();
 
   if (importProfile === "OASA") {
     renderOasaScreen();
@@ -354,6 +499,7 @@ async function renderImport(payload) {
     renderScreen();
   }
   renderApp();
+  loadFlowProgress();
 }
 
 async function submitDeviceEntry(data) {
@@ -430,6 +576,12 @@ async function submitDeviceEntry(data) {
   currentStep = 1;
   currentView = "flow";
   reachedIps = false;
+  reachedLogs = false;
+  reachedDiagnosis = false;
+  reportReady = false;
+  reportChecked = false;
+  reportManual = false;
+  deviceSlices = [];
   lastFindings = [];
   const filed = await postDeskCase({
     operator,
@@ -450,7 +602,10 @@ async function submitDeviceEntry(data) {
   });
   const place = operator === "OASA" ? `OASA · ${network}` : "OSETH";
   const stationNote = hit.station ? ` Σταθμός: ${hit.station}.` : "";
-  setStatus(`${ctvm}.${stationNote} ${filed && filed.error ? filed.error : `Μπήκε στις συσκευές του ${place}. Η IP είναι στο επόμενο βήμα.`}`);
+  const storedNote = filed?.payload?.alreadyStored
+    ? t("Η διερεύνηση αυτής της ημέρας υπάρχει ήδη.")
+    : `Μπήκε στις συσκευές του ${place}. Η IP είναι στο επόμενο βήμα.`;
+  setStatus(`${ctvm}.${stationNote} ${filed && filed.error ? filed.error : storedNote}`);
   summary.hidden = false;
   summary.innerHTML = `
     <h2>${escapeHtml(ctvm)}</h2>
@@ -458,6 +613,7 @@ async function submitDeviceEntry(data) {
   `;
   renderDeviceScreen();
   renderApp();
+  loadFlowProgress();
 }
 
 function setDeviceError(text) {
@@ -479,6 +635,7 @@ function renderDeviceScreen() {
     <div class="result-card ip">
       <div class="result-code word">${escapeHtml(device?.serviceAccountId || "")}</div>
       <p class="result-meta">${escapeHtml(device?.stationName || device?.station || "χωρίς σταθμό")} · ${mobilityLabel(device?.mobility)}</p>
+      ${device ? progressBoxes(device.serviceAccountId) : ""}
     </div>
   `;
   selection.hidden = false;
@@ -486,7 +643,7 @@ function renderDeviceScreen() {
     <h2>Καταχωρήθηκε</h2>
     <p>Η IP δεν μπαίνει εδώ. Στο επόμενο βήμα τη φέρνει η βάση ή τη γράφεις εσύ, και μετά γίνονται ping και logs όπως σε κάθε συσκευή.</p>
     <div class="actions">
-      <button type="button" class="primary" id="to-ips" onclick="goToStep(2)">Συνέχεια στις IPs</button>
+      <button type="button" class="primary" id="to-ips" onclick="goToStep(2)">${t("Συνέχεια στις IPs")}</button>
     </div>
   `;
 }
@@ -515,51 +672,65 @@ function renderOasaScreen() {
             row.disposition === "NeedsIp"
     );
   categories.hidden = false;
-  categories.innerHTML = `
-    <div class="result-card out">
-      <div class="result-code">${unmatched.length}</div>
-      <p class="result-meta">χωρίς αντιστοιχία</p>
-    </div>
-
-    <div class="result-card yes">
-      <div class="result-code">${type03.length}</div>
-      <p class="result-meta">Τύπος 03 · Αυτόματο YES</p>
-    </div>
-
-    <div class="result-card yes">
-      <div class="result-code">${type02Yes.length}</div>
-      <p class="result-meta">Τύπος 02 · 0,02 € · YES</p>
-    </div>
-
-    <div class="result-card ip">
-      <div class="result-code">${type02Pending.length}</div>
-      <p class="result-meta">Τύπος 02 · Εκκρεμεί</p>
-    </div>
-`;
+  categories.innerHTML = categoryBoard(type02Pending.length, [
+    ["out", unmatched.length, "χωρίς αντιστοιχία"],
+    ["yes", type03.length, "Τύπος 03 · YES"],
+    ["yes", type02Yes.length, "Τύπος 02 · 0,02 € · YES"]
+  ]);
+  const matched = importedRows.filter((row) => row.immediate?.serviceAccountId);
   selection.hidden = false;
   selection.innerHTML = `
-    <h2>ΟΑΣΑ</h2>
-    <p>Ο κωδικός τερματικού ψάχνει στο Ips_Oasa.json το CTVM, την IP, τον αριθμό τερματικού και το όνομα σταθμού. Το ping και τα logs είναι τα ίδια με τον OSETH.</p>
-    ${importedRows.length ? `<details open><summary>Γραμμές · ${importedRows.length}</summary>${oasaTable(importedRows)}</details>` : ""}
-    <div class="actions">
-      <button type="button" class="primary" id="to-ips" onclick="goToStep(${devices.length ? 2 : 4})" ${importedRows.length ? "" : "disabled"}>${devices.length ? "Συνέχεια στις IPs" : "Συνέχεια στο πόρισμα"}</button>
+    <h2>${t("ΟΑΣΑ")}</h2>
+    <p>${t("Ο κωδικός τερματικού ψάχνει στο Ips_Oasa.json το CTVM, την IP, τον αριθμό τερματικού και το όνομα σταθμού.")}</p>
+    ${deviceWorkList()}
+    <div class="optional-tables">
+      ${oasaDetails(t("Με αντιστοιχία"), matched)}
+      ${oasaDetails(t("Χωρίς αντιστοιχία"), unmatched)}
     </div>
+    ${resultsBack()}
   `;
+}
+
+function oasaDetails(title, rows) {
+  if (!rows.length) {
+    return "";
+  }
+  return `<details><summary>${escapeHtml(title)} · ${rows.length}</summary>${oasaTable(rows)}</details>`;
+}
+
+function resultsBack() {
+  return `<div class="actions actions-back"><button type="button" class="desk-up entry-back">${t("Πίσω στην εισαγωγή")}</button></div>`;
+}
+
+function categoryBoard(leadCount, minors) {
+  return `
+    <article class="result-card lead">
+      <div class="result-code">${leadCount}</div>
+      <strong>${t("Προς διερεύνηση")}</strong>
+      <p class="result-kicker">${t("τύπος 02")}</p>
+    </article>
+    <div class="category-side">
+      ${minors.map(([kind, count, label]) => `
+        <article class="result-card minor ${kind}">
+          <div class="result-code">${count}</div>
+          <p class="result-meta">${escapeHtml(t(label))}</p>
+        </article>`).join("")}
+    </div>`;
 }
 
 function oasaTable(rows) {
     return renderTable(
         [
-            "Τερματικό",
+            t("Τερματικό"),
             "CTVM",
             "IP",
-            "Σταθμός",
-            "Ημερομηνία",
-            "Ποσό",
-            "Κωδ. κατάστασης",
-            "Κατηγορία",
-            "Απόφαση",
-            "Λόγος"
+            t("Σταθμός"),
+            t("Ημερομηνία"),
+            t("Ποσό"),
+            t("Κωδ. κατάστασης"),
+            t("Κατηγορία"),
+            t("Απόφαση"),
+            t("Λόγος")
         ],
         rows.map((row) => [
             row.oasaTerminal || "",
@@ -573,24 +744,220 @@ function oasaTable(rows) {
             row.statusCode || "",
             row.disposition || "",
             row.decision || "",
-            row.screenReason || ""
+            t(row.screenReason || ""),
         ])
     );
 }
 
+function blankProgress() {
+  return { ipMatched: false, logsDownloaded: false, errorReported: false, findingsReady: false, errorKind: "", errorNote: "" };
+}
+
+function progressFor(id) {
+  const key = String(id || "");
+  if (!deviceProgress[key]) {
+    deviceProgress[key] = blankProgress();
+  }
+  return deviceProgress[key];
+}
+
+function viewProgress(id) {
+  const stored = progressFor(id);
+  const device = devices.find((item) => sameAccount(item.serviceAccountId, id));
+  return {
+    ...stored,
+    ipMatched: stored.ipMatched || Boolean(device?.ip),
+    logsDownloaded: stored.logsDownloaded || Boolean(device?.localPath)
+  };
+}
+
+function deviceIsComplete(id) {
+  const progress = viewProgress(id);
+  return progress.ipMatched && progress.logsDownloaded && progress.errorReported && progress.findingsReady;
+}
+
+function hasDeviceLog(device) {
+  return Boolean(device?.localPath) || progressFor(device?.serviceAccountId).logsDownloaded;
+}
+
+function flowScope() {
+  if (currentView !== "flow") {
+    return { operator: deskOperator || "OSETH", network: deskOperator === "OASA" ? deskNetwork : null };
+  }
+  const operator = importProfile === "OASA" ? "OASA" : (importProfile === "DEVICE" ? (entryOperator || "OSETH") : "OSETH");
+  return { operator, network: operator === "OASA" ? (entryNetwork || deskNetwork || "METRO") : null };
+}
+
+function applyStoredProgress(row) {
+  const current = progressFor(row.serviceAccountId);
+  current.ipMatched = current.ipMatched || Boolean(row.ipMatched);
+  current.logsDownloaded = current.logsDownloaded || Boolean(row.logsDownloaded);
+  current.errorReported = current.errorReported || Boolean(row.errorReported);
+  current.findingsReady = current.findingsReady || Boolean(row.findingsReady);
+  current.errorKind = current.errorKind || row.errorKind || "";
+  current.errorNote = current.errorNote || row.errorNote || "";
+}
+
+let progressLoadToken = 0;
+async function loadFlowProgress() {
+  const token = ++progressLoadToken;
+  const scope = flowScope();
+  const network = scope.network ? `&network=${encodeURIComponent(scope.network)}` : "";
+  const result = await deskFetch(`/api/desk/progress?operator=${encodeURIComponent(scope.operator)}${network}`);
+  if (token !== progressLoadToken || !Array.isArray(result.payload)) {
+    return;
+  }
+  result.payload.forEach(applyStoredProgress);
+  if (currentView === "flow" && currentStep === 1 && devices.length) {
+    if (importProfile === "OASA") {
+      renderOasaScreen();
+    } else if (importProfile === "DEVICE") {
+      renderDeviceScreen();
+    } else {
+      renderScreen();
+    }
+  }
+}
+
+function kindCode(value) {
+  const text = String(value || "");
+  const known = ERROR_KINDS.find(([code, label]) => code === text || label === text);
+  if (known) {
+    return known[0];
+  }
+  const labels = {
+    "Εκτυπωτής": "printer",
+    "Αναγνώστης κάρτας": "card_reader",
+    "Δίκτυο": "network",
+    "Ρεύμα": "power"
+  };
+  return labels[text] || (text ? "other" : "");
+}
+
+function markDeviceProgress(id, patch) {
+  const current = progressFor(id);
+  const wasReported = current.errorReported;
+  Object.assign(current, patch);
+  if (patch.errorKind) {
+    current.errorKind = kindCode(patch.errorKind) || patch.errorKind;
+  }
+  saveDeviceProgress(id);
+  if (!wasReported && current.errorReported && current.errorKind) {
+    postFlowError(id, current.errorKind, current.errorNote);
+  }
+  paintProgress(id);
+}
+
+function saveDeviceProgress(id) {
+  const current = progressFor(id);
+  const scope = flowScope();
+  deskFetch("/api/desk/progress", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      operator: scope.operator,
+      network: scope.network,
+      serviceAccountId: id,
+      ipMatched: current.ipMatched,
+      logsDownloaded: current.logsDownloaded,
+      errorReported: current.errorReported,
+      findingsReady: current.findingsReady,
+      errorKind: current.errorKind || null,
+      errorNote: current.errorNote || null
+    })
+  });
+}
+
+function postFlowError(serviceAccountId, errorKind, note) {
+  const scope = flowScope();
+  deskFetch("/api/desk/errors", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      operator: scope.operator,
+      network: scope.network,
+      serviceAccountId,
+      errorKind,
+      note: note || null,
+      occurredOn: todayInput()
+    })
+  });
+}
+
+function progressBoxes(id) {
+  const progress = viewProgress(id);
+  const items = [["IP", progress.ipMatched], ["Logs", progress.logsDownloaded], ["Report", progress.errorReported], ["Πόρισμα", progress.findingsReady]];
+  return `<span class="progress-boxes" data-progress="${escapeHtml(id)}">${items.map(([label, on]) =>
+    `<span class="progress-box${on ? " on" : ""}" title="${escapeHtml(t(label))}">${escapeHtml(t(label))}</span>`).join("")}</span>`;
+}
+
+function paintProgress(id) {
+  const html = progressBoxes(id);
+  document.querySelectorAll(".progress-boxes").forEach((box) => {
+    if (box.dataset.progress === id) {
+      box.outerHTML = html;
+    }
+  });
+}
+
+function workingDevices() {
+  if (deviceWorkflowActive) {
+    const id = activeServiceAccountId();
+    return devices.filter((device) => device.serviceAccountId === id);
+  }
+  if (batchMode) {
+    return devices.filter((device) => batchSelection.has(device.serviceAccountId));
+  }
+  return devices.filter((device) => !deviceIsComplete(device.serviceAccountId));
+}
+
+function toggleBatchDevice(id, checked) {
+  if (checked) {
+    batchSelection.add(id);
+  } else {
+    batchSelection.delete(id);
+  }
+  const logsButton = document.querySelector("#to-logs");
+  if (logsButton) {
+    logsButton.disabled = !workingDevices().some((device) => hasDeviceLog(device) || readyToDownload(device));
+  }
+  paintReportActions();
+}
+
+function batchCheck(device) {
+  if (deviceWorkflowActive || deviceIsComplete(device.serviceAccountId)) {
+    return "";
+  }
+  if (!batchMode && currentStep !== 1) {
+    return "";
+  }
+  const checked = batchSelection.has(device.serviceAccountId) ? "checked" : "";
+  return `<label class="batch-check"><input type="checkbox" ${checked} onchange="toggleBatchDevice('${escapeHtml(device.serviceAccountId)}', this.checked)"></label>`;
+}
+
 function startBatchWorkflow() {
-    deviceWorkflowActive = false;
-    selectedInvestigationDeviceId = null;
-
-    currentStep = 2;
-    currentView = "flow";
-
-    renderApp();
+  const incomplete = devices.filter((device) => !deviceIsComplete(device.serviceAccountId));
+  if (!incomplete.length) {
+    setStatus(t("Όλες οι συσκευές έχουν ολοκληρωθεί."));
+    return;
+  }
+  const chosen = incomplete.filter((device) => batchSelection.has(device.serviceAccountId));
+  const list = chosen.length ? chosen : incomplete;
+  batchSelection = new Set(list.map((device) => device.serviceAccountId));
+  batchMode = true;
+  deviceWorkflowActive = false;
+  selectedInvestigationDeviceId = null;
+  selectedServiceAccountId = null;
+  findingsDeviceIds = null;
+  currentStep = 2;
+  currentView = "flow";
+  renderApp();
 }
 
 function startIndividualWorkflow() {
     deviceWorkflowActive = true;
     selectedInvestigationDeviceId = null;
+    selectedServiceAccountId = null;
 
     setStatus("Επίλεξε τη συσκευή που θέλεις να διαχειριστείς.");
 
@@ -599,7 +966,8 @@ function startIndividualWorkflow() {
 
 function returnToDeviceList() {
     selectedInvestigationDeviceId = null;
-    deviceWorkflowActive = true;
+    selectedServiceAccountId = null;
+    deviceWorkflowActive = false;
 
     currentStep = 1;
     currentView = "flow";
@@ -607,28 +975,73 @@ function returnToDeviceList() {
     renderApp();
 }
 
+function activeServiceAccountId() {
+  if (!deviceWorkflowActive) {
+    return null;
+  }
+  if (selectedServiceAccountId) {
+    return selectedServiceAccountId;
+  }
+  return investigationDevices.find((item) => item.id === selectedInvestigationDeviceId)?.serviceAccountId || null;
+}
+
+function selectListedDevice(serviceAccountId) {
+  const sourceDevice = devices.find((item) => item.serviceAccountId === serviceAccountId);
+  if (!sourceDevice) {
+    return;
+  }
+  if (deviceIsComplete(serviceAccountId)) {
+    setStatus(t("Η συσκευή έχει ολοκληρωθεί."));
+    return;
+  }
+  batchMode = false;
+  selectedServiceAccountId = serviceAccountId;
+  selectedInvestigationDeviceId = investigationDevices.find((item) => item.serviceAccountId === serviceAccountId)?.id || null;
+  deviceWorkflowActive = true;
+  currentStep = 2;
+  reachedIps = true;
+  currentView = "flow";
+  renderApp();
+}
+
 function selectInvestigationDevice(deviceId) {
-    selectedInvestigationDeviceId = deviceId;
-    deviceWorkflowActive = true;
+  const device = investigationDevices.find((item) => item.id === deviceId);
+  if (device) {
+    selectListedDevice(device.serviceAccountId);
+  }
+}
 
-    const device = investigationDevices.find(
-        (item) => item.id === deviceId
-    );
-
-    const sourceDevice = devices.find(
-        (item) => item.serviceAccountId === device?.serviceAccountId
-    );
-
-    if (!sourceDevice) {
-        console.warn("Δεν βρέθηκαν τα στοιχεία της συσκευής.");
-        return;
-    }
-
-    currentStep = 2;
-    reachedIps = true;
-    currentView = "flow";
-
-    renderApp();
+function deviceWorkList() {
+  if (!devices.length) {
+    return "";
+  }
+  return `
+    <h2 class="screen-next">${t("Συσκευές ·") } ${devices.length}</h2>
+    <p class="hint">${t("Τα τέσσερα κουτάκια είναι η αντιστοίχιση IP, τα logs, το error report και το πόρισμα. Τσέκαρε όσες θέλεις να προχωρήσουν μαζί.")}</p>
+    <div class="device-list">
+      ${devices.map((device) => {
+        const place = device.station || device.stationName || "";
+        const detail = [mobilityLabel(device.mobility), place].filter(Boolean).join(" · ");
+        const complete = deviceIsComplete(device.serviceAccountId);
+        return `
+          <div class="device-pick-row${complete ? " device-done" : ""}">
+            ${batchCheck(device)}
+            ${complete ? `
+              <div class="device-pick">
+                <strong class="mono">${escapeHtml(device.serviceAccountId)}</strong>
+                <span>${t("Ολοκληρώθηκε")}</span>
+              </div>` : `
+              <button type="button" class="device-pick" onclick="selectListedDevice('${escapeHtml(device.serviceAccountId)}')">
+                <strong class="mono">${escapeHtml(device.serviceAccountId)}</strong>
+                <span>${escapeHtml(detail)}</span>
+              </button>`}
+            ${progressBoxes(device.serviceAccountId)}
+          </div>`;
+      }).join("")}
+    </div>
+    <div class="actions">
+      <button type="button" class="primary" onclick="startBatchWorkflow()">${t("Όλες μαζί")}</button>
+    </div>`;
 }
 
 
@@ -648,160 +1061,69 @@ function renderScreen() {
 
     const excluded = excludedId.length + excludedType.length;
 
-    const continueLabel = pending.length
-        ? "Συνέχεια στις IPs"
-        : "Συνέχεια στο πόρισμα";
-
-    const continueStep = pending.length ? 2 : 4;
-
     categories.hidden = false;
 
-    categories.innerHTML = `
-    <div class="result-card yes">
-      <div class="result-code">02</div>
-      <p class="result-meta">
-        ${countLabel(pending.length, "συναλλαγή", "συναλλαγές")} · Αναζήτηση IP
-      </p>
-    </div>
-
-    <div class="result-card yes">
-      <div class="result-code">03</div>
-      <p class="result-meta">
-        ${countLabel(yesType03.length, "συναλλαγή", "συναλλαγές")} · YES
-      </p>
-    </div>
-
-    <div class="result-card yes">
-      <div class="result-code">0,02</div>
-      <p class="result-meta">
-        ${countLabel(yesTwoCents.length, "συναλλαγή", "συναλλαγές")} · τύπος 02, YES
-      </p>
-    </div>
-
-    <div class="result-card out">
-      <div class="result-code word">ΕΚΤΟΣ</div>
-      <p class="result-meta">
-        ${countLabel(excluded, "συναλλαγή", "συναλλαγές")} · άκυρο CTVM ή τύπος 04
-      </p>
-    </div>
-  `;
+    categories.innerHTML = categoryBoard(pending.length, [
+      ["yes", yesType03.length, "Τύπος 03 · YES"],
+      ["yes", yesTwoCents.length, "Τύπος 02 · 0,02 € · YES"],
+      ["out", excluded, "Εκτός"]
+    ]);
 
     selection.hidden = false;
 
     selection.innerHTML = `
-    <h2 class="screen-next">Τύπος 02 για IP</h2>
-
-    <p>
-      ${countLabel(pending.length, "συναλλαγή", "συναλλαγές")}
-      από ${countLabel(devices.length, "συσκευή", "συσκευές")}.
-      Ποσό διαφορετικό από 0,02. Η απόφασή τους βγαίνει στο πόρισμα.
-    </p>
-
-    ${pending.length ? `
-      <details>
-        <summary>Προβολή γραμμών</summary>
-        ${screenTable(pending, false)}
-      </details>
-    ` : ""}
-
-    <div class="actions">
-      <button
-        type="button"
-        class="primary"
-        id="to-ips"
-        onclick="goToStep(${continueStep})"
-        ${importedRows.length ? "" : "disabled"}>
-        ${continueLabel}
-      </button>
-    </div>
-
-    <h2>YES</h2>
-
-    <p>
-      Φαίνονται εδώ και κλείνουν ως YES στο πόρισμα.
-      Δεν πάνε για IP.
-    </p>
-
-    <details>
-      <summary>Τύπος 03 · ${yesType03.length}</summary>
-      ${yesType03.length
-            ? screenTable(yesType03, true)
-            : "<p>Καμία γραμμή.</p>"}
-    </details>
-
-    <details>
-      <summary>Τύπος 02 με ποσό 0,02 · ${yesTwoCents.length}</summary>
-      ${yesTwoCents.length
-            ? screenTable(yesTwoCents, true)
-            : "<p>Καμία γραμμή.</p>"}
-    </details>
-
-    <details>
-      <summary>Εξαιρέσεις · ${excluded}</summary>
-      <p>
-        Άκυρο ServiceAccountID (όχι CTVM και 8 ψηφία):
-        ${excludedId.length}.
-        Τύπος 04: ${excludedType.length}.
-      </p>
-      ${excluded
-            ? screenTable([...excludedId, ...excludedType], false)
-            : ""}
-    </details>
-
-    ${other.length ? `
-      <details>
-        <summary>Χωρίς κανόνα · ${other.length}</summary>
-        <p>
-          Τύπος 01 και ό,τι άλλο δεν είναι 02, 03 ή 04
-          μένει εδώ. Δεν γίνεται YES και δεν πάει σε IP.
-        </p>
-        ${screenTable(other, false)}
-      </details>
-    ` : ""}
-
-    <div class="workflow-mode">
-      <h2>Πώς θέλεις να εργαστείς;</h2>
-
-      <div class="actions">
-        <button
-          type="button"
-          class="primary"
-          onclick="startBatchWorkflow()">
-          Όλες οι συσκευές μαζί
-        </button>
-
-        <button
-          type="button"
-          onclick="startIndividualWorkflow()">
-          Μία συσκευή κάθε φορά
-        </button>
-      </div>
-    </div>
-
-    <h2 class="screen-next">
-      Συσκευές · ${investigationDevices.length}
-    </h2>
-
-    <div class="device-list">
-      ${investigationDevices.map((device) => `
-        <details class="investigation-device">
-          <summary onclick="selectInvestigationDevice('${device.id}')">
-            ${escapeHtml(device.serviceAccountId)}
-          </summary>
-
-          <p>Κατάσταση Ping: ${escapeHtml(device.pingStatus)}</p>
-          <p>Κατάσταση Logs: ${escapeHtml(device.logsStatus)}</p>
+    ${deviceWorkList()}
+    <div class="optional-tables">
+      ${pending.length ? `
+        <details>
+          <summary>${t("Προς διερεύνηση")} · ${pending.length}</summary>
+          ${screenTable(pending, false)}
         </details>
-      `).join("")}
+      ` : ""}
+
+      <details>
+        <summary>${t("Τύπος 03 ·")} ${yesType03.length}</summary>
+        ${yesType03.length
+              ? screenTable(yesType03, true)
+              : `<p>${t("Καμία γραμμή.")}</p>`}
+      </details>
+
+      <details>
+        <summary>${t("Τύπος 02 με ποσό 0,02 ·")} ${yesTwoCents.length}</summary>
+        ${yesTwoCents.length
+              ? screenTable(yesTwoCents, true)
+              : `<p>${t("Καμία γραμμή.")}</p>`}
+      </details>
+
+      <details>
+        <summary>${t("Εξαιρέσεις ·")} ${excluded}</summary>
+        <p>
+          ${t("Άκυρο ServiceAccountID (όχι CTVM και 8 ψηφία):")}
+          ${excludedId.length}.
+          ${t("Τύπος 04:")} ${excludedType.length}.
+        </p>
+        ${excluded
+              ? screenTable([...excludedId, ...excludedType], false)
+              : ""}
+      </details>
+
+      ${other.length ? `
+        <details>
+          <summary>${t("Χωρίς κανόνα ·")} ${other.length}</summary>
+          <p>${t("Τύπος 01 και ό,τι άλλο δεν είναι 02, 03 ή 04 μένει εδώ. Δεν γίνεται YES και δεν πάει σε IP.")}</p>
+          ${screenTable(other, false)}
+        </details>
+      ` : ""}
     </div>
+    ${resultsBack()}
   `;
 }
 
 
 function screenTable(rows, showDecision) {
-  const headers = ["ServiceAccountID", "Τύπος", "Amount", "Λόγος", "TransactionID"];
+  const headers = ["ServiceAccountID", t("Τύπος"), "Amount", t("Λόγος"), "TransactionID"];
   if (showDecision) {
-    headers.push("Απόφαση");
+    headers.push(t("Απόφαση"));
   }
   return renderTable(
     headers,
@@ -810,7 +1132,7 @@ function screenTable(rows, showDecision) {
         row.immediate.serviceAccountId || "",
         row.immediate.eticketTransactionResult || "",
         row.immediate.amount ?? "",
-        row.screenReason || "",
+        t(row.screenReason || ""),
         row.immediate.transactionId || ""
       ];
       if (showDecision) {
@@ -825,15 +1147,35 @@ async function goToStep(step) {
   if ((step === 2 || step === 3) && devices.length === 0) {
     return;
   }
-  if (step === 3 && !reachedIps) {
+  if (step === 4 && devices.length === 0 && !reachedDiagnosis) {
     return;
   }
-  if (step === 4 && importedRows.length === 0) {
+  if ((step === 3 || step === 4) && !reachedIps && !workingDevices().some((device) => hasDeviceLog(device))) {
     return;
+  }
+  if (workingDevices().some((device) => hasDeviceLog(device))) {
+    reachedIps = true;
+  }
+  if (step === 4 && !reachedLogs) {
+    return;
+  }
+  if (step === 5 && (importedRows.length === 0 || !reachedDiagnosis || (!reportReady && devicesReadyForFindings().length === 0))) {
+    return;
+  }
+  if (step === 5) {
+    const going = workingDevices().filter((device) => progressFor(device.serviceAccountId).errorReported);
+    findingsDeviceIds = going.length ? new Set(going.map((device) => device.serviceAccountId)) : null;
+    going.forEach((device) => markDeviceProgress(device.serviceAccountId, { findingsReady: true }));
   }
   if (step === 2 || step === 3) {
     await mergeCachedIps();
     reachedIps = true;
+  }
+  if (step >= 3) {
+    reachedLogs = true;
+  }
+  if (step >= 4) {
+    reachedDiagnosis = true;
   }
   currentStep = step;
   currentView = "flow";
@@ -841,12 +1183,12 @@ async function goToStep(step) {
 }
 
 function renderApp() {
-  document.querySelectorAll(".db-link").forEach((link) => {
+  document.querySelectorAll("[data-db]").forEach((link) => {
     link.classList.toggle("active", currentView === link.dataset.db);
   });
 
   if (currentView !== "flow") {
-    const copy = DB_COPY[currentView];
+    const copy = databaseCopy(currentView);
     kicker.textContent = copy.kicker;
     stageTitle.textContent = copy.title;
     stageLede.textContent = copy.lede;
@@ -854,6 +1196,7 @@ function renderApp() {
     stepExcel.hidden = true;
     stepIps.hidden = true;
     stepDownload.hidden = true;
+    stepDiagnosis.hidden = true;
     stepProcess.hidden = true;
     dbView.hidden = false;
     renderPipeline();
@@ -870,7 +1213,8 @@ function renderApp() {
   stepExcel.hidden = currentStep !== 1;
   stepIps.hidden = currentStep !== 2;
   stepDownload.hidden = currentStep !== 3;
-  stepProcess.hidden = currentStep !== 4;
+  stepDiagnosis.hidden = currentStep !== 4;
+  stepProcess.hidden = currentStep !== 5;
   renderPipeline();
   if (currentStep === 2) {
     renderIps();
@@ -879,29 +1223,32 @@ function renderApp() {
     renderDownload();
   }
   if (currentStep === 4) {
+    renderDiagnosis();
+  }
+  if (currentStep === 5) {
     renderProcess();
   }
 }
 
 function stageCopy() {
   if (currentStep !== 1) {
-    return STEP_COPY[currentStep];
+    return stepCopy(currentStep);
   }
   if (importProfile === "OASA" && importedRows.length) {
     return {
-      ...STEP_COPY[1],
-      title: "Αρχείο ΟΑΣΑ",
+      ...stepCopy(1),
+      title: t("Αρχείο ΟΑΣΑ"),
       lede: ""
     };
   }
   if (importProfile === "DEVICE" && importedRows.length) {
     return {
-      ...STEP_COPY[1],
-      title: "Μία συσκευή",
+      ...stepCopy(1),
+      title: t("Μία συσκευή"),
       lede: ""
     };
   }
-  return STEP_COPY[1];
+  return stepCopy(1);
 }
 
 function renderPipeline() {
@@ -912,23 +1259,36 @@ function renderPipeline() {
     const button = item.querySelector(".pipeline-btn");
     const locked = (step === 2 && devices.length === 0)
       || (step === 3 && !reachedIps)
-      || (step === 4 && importedRows.length === 0);
+      || (step === 4 && (!reachedLogs || (devices.length === 0 && !reachedDiagnosis)))
+      || (step === 5 && (importedRows.length === 0 || !reachedDiagnosis || (!reportReady && devicesReadyForFindings().length === 0)));
     button.disabled = locked;
   });
 }
 
 async function openDatabase(section) {
   currentView = section;
+  deskCaseFocus = null;
+  deskResultLines = null;
   renderApp();
 }
 
+let deskRenderToken = 0;
+
 async function renderDatabase() {
+  const token = ++deskRenderToken;
+  const connection = document.querySelector("#db-connection");
+  const isConnection = currentView === "connection";
+  connection.hidden = !isConnection;
+  dbBody.hidden = isConnection;
+  if (isConnection) {
+    return;
+  }
   if (currentView === "errors") {
-    await renderErrorReports();
+    await renderErrorReports(token);
   } else if (currentView === "ips") {
-    await renderCtvmIps();
+    await renderCtvmIps(token);
   } else if (currentView === "general") {
-    await renderExcelArchive();
+    await renderExcelArchive(token);
   }
 }
 
@@ -1017,52 +1377,53 @@ function deskAtContent() {
 }
 
 function networkCards() {
-  const tram = folderCard('data-desk-network="TRAM"', "TRAM", currentView === "general" ? "Devices" : "Οι συσκευές");
-  const metro = folderCard('data-desk-network="METRO"', "METRO", currentView === "general" ? "Daily Exceptions και Devices" : "Οι συσκευές");
+  const pickingDevices = currentView === "general" && generalMode === "devices";
+  const tram = folderCard('data-desk-network="TRAM"', "TRAM", pickingDevices ? t("Κάθε συσκευή χωριστά") : (currentView === "general" ? t("Devices") : t("Οι συσκευές")));
+  const metro = folderCard('data-desk-network="METRO"', "METRO", pickingDevices ? t("Κάθε συσκευή χωριστά") : (currentView === "general" ? t("Daily Exceptions και Devices") : t("Οι συσκευές")));
   return currentView === "general" ? `${metro}${tram}` : `${tram}${metro}`;
 }
 
+function deskBack() {
+  if (!deskOperator) {
+    return "";
+  }
+  return `<div class="actions actions-back"><button type="button" class="desk-up" data-desk-up="1">${t("Πίσω")}</button></div>`;
+}
+
 function renderDeskFolders() {
+  if (!deskOperator && currentView === "general") {
+    return `
+      <div class="categories">
+        ${folderCard('data-desk-shelf="oseth-excel"', "Oseth excel", t("Daily Exceptions"))}
+        ${folderCard('data-desk-shelf="oasa-excel"', "Oasa excel", t("Daily Exceptions του METRO"))}
+        ${folderCard('data-desk-shelf="oseth-devices"', "Devices Oseth", t("Κάθε συσκευή χωριστά"))}
+        ${folderCard('data-desk-shelf="oasa-devices"', "Devices Oasa", t("TRAM και METRO"))}
+      </div>`;
+  }
+  if (!deskOperator && currentView === "errors") {
+    return `
+      <div class="categories">
+        ${folderCard('data-error-shelf="oseth-device"', t("Κατά συσκευή OSETH"), t("Κάθε καταχώρηση πάνω στη συσκευή"))}
+        ${folderCard('data-error-shelf="oseth-kind"', t("Κατά τύπο σφάλματος OSETH"), t("Οι συσκευές με το ίδιο πρόβλημα"))}
+        ${folderCard('data-error-shelf="oasa-device"', t("Κατά συσκευή OASA"), t("TRAM και METRO"))}
+        ${folderCard('data-error-shelf="oasa-kind"', t("Κατά τύπο σφάλματος OASA"), t("TRAM και METRO"))}
+      </div>`;
+  }
   if (!deskOperator) {
     return `
       <div class="categories">
-        ${folderCard('data-desk-operator="OSETH"', "OSETH", currentView === "general" ? "Daily Exceptions και Devices" : "Οι συσκευές")}
-        ${folderCard('data-desk-operator="OASA"', "OASA", "TRAM και METRO")}
+        ${folderCard('data-desk-operator="OSETH"', "OSETH", t("Οι συσκευές"))}
+        ${folderCard('data-desk-operator="OASA"', "OASA", t("TRAM και METRO"))}
       </div>`;
   }
-  const back = `<button type="button" class="desk-up" data-desk-up="1">Πίσω</button>`;
   if (deskOperator === "OASA" && !deskNetwork) {
     return `
-      ${back}
       <p class="scope-current">OASA</p>
       <div class="categories">
         ${networkCards()}
       </div>`;
   }
-  if (currentView === "general" && !generalMode) {
-    const choices = deskNetwork === "TRAM"
-      ? folderCard('data-general-mode="devices"', "Devices", "Κάθε συσκευή χωριστά")
-      : `
-        ${folderCard('data-general-mode="exceptions"', "Daily Exceptions", "Αρχείο Excel")}
-        ${folderCard('data-general-mode="devices"', "Devices", "Κάθε συσκευή χωριστά")}
-      `;
-    return `
-      ${back}
-      <p class="scope-current">${escapeHtml(deskCrumb())}</p>
-      <div class="categories">${choices}</div>`;
-  }
-  if (currentView === "errors" && !errorView) {
-    return `
-      ${back}
-      <p class="scope-current">${escapeHtml(deskCrumb())}</p>
-      <div class="categories">
-        ${folderCard('data-error-view="device"', "Κατά συσκευή", "Κάθε καταχώρηση πάνω στη συσκευή")}
-        ${folderCard('data-error-view="kind"', "Κατά τύπο σφάλματος", "Οι συσκευές με το ίδιο πρόβλημα")}
-      </div>`;
-  }
-  return `
-    ${back}
-    <p class="scope-current">${escapeHtml(deskCrumb())}</p>`;
+  return `<p class="scope-current">${escapeHtml(deskCrumb())}</p>`;
 }
 
 function syncEntryNetwork() {
@@ -1151,7 +1512,9 @@ async function fileOasaCase(network) {
     fileName,
     lines
   });
-  setStatus(result.error || `Το αρχείο μπήκε στο General ΟΑΣΑ ${network}.`);
+  setStatus(result.error || (result.payload?.alreadyStored
+    ? t("Αυτό το Excel υπάρχει ήδη.")
+    : `Το αρχείο μπήκε στο General ΟΑΣΑ ${network}.`));
 }
 
 async function patchDeskCase(id, fields) {
@@ -1206,24 +1569,105 @@ async function resumeDeskCase(caseId) {
     }
   }));
   currentView = "flow";
-  reachedIps = false;
+  reachedIps = true;
+  reachedLogs = true;
+  reachedDiagnosis = true;
+  reportReady = true;
   lastFindings = [];
   refreshDevices();
   if (devices.length) {
     await goToStep(2);
     return;
   }
-  currentStep = 4;
+  currentStep = 5;
   renderApp();
 }
 
-async function renderErrorReports() {
-  if (!deskAtContent()) {
-    dbBody.innerHTML = `<h2>Error reports</h2>${renderDeskFolders()}`;
+async function linesForDeviceDay(caseId, serviceAccountId, day) {
+  const result = await deskFetch(`/api/desk/lines?${deskQuery()}&caseId=${encodeURIComponent(caseId)}`);
+  const lines = Array.isArray(result.payload) ? result.payload : [];
+  return lines.filter((line) => line.serviceAccountId === serviceAccountId && lineDay(line) === day);
+}
+
+async function showDeskResult(caseId, serviceAccountId, day) {
+  const progressResult = await deskFetch(`/api/desk/progress?${deskQuery()}`);
+  if (Array.isArray(progressResult.payload)) {
+    progressResult.payload.forEach(applyStoredProgress);
+  }
+  deskResultLines = await linesForDeviceDay(caseId, serviceAccountId, day);
+  renderDatabase();
+}
+
+async function continueDeskDevice(caseId, serviceAccountId, day) {
+  const progressResult = await deskFetch(`/api/desk/progress?${deskQuery()}`);
+  if (Array.isArray(progressResult.payload)) {
+    progressResult.payload.forEach(applyStoredProgress);
+  }
+  if (deviceIsComplete(serviceAccountId)) {
+    await showDeskResult(caseId, serviceAccountId, day);
     return;
   }
+  const lines = await linesForDeviceDay(caseId, serviceAccountId, day);
+  if (!lines.length) {
+    return;
+  }
+  activeCaseId = caseId;
+  activeCaseLines = lines;
+  fileName = lines[0].fileName || serviceAccountId;
+  importProfile = deskOperator === "OASA" ? "OASA" : "OSETH";
+  entryOperator = deskOperator || "OSETH";
+  entryNetwork = deskOperator === "OASA" ? deskNetwork : null;
+  importedRows = lines.map((line) => ({
+    rowNumber: line.rowNumber,
+    mobility: classifyMobility(line.serviceAccountId),
+    disposition: "NeedsIp",
+    decision: line.decision === "YES" || line.decision === "NO" ? line.decision : null,
+    screenReason: line.faultType || "Από τη βάση.",
+    operator: entryOperator,
+    oasaTerminal: line.terminalCode || null,
+    stationName: line.stationName || null,
+    immediate: {
+      serviceAccountId: line.serviceAccountId,
+      amount: line.amount,
+      eticketTransactionResult: line.resultCode,
+      transactionId: line.transactionId,
+      transactionDate: line.transactionDate,
+      rrn: null
+    }
+  }));
+  refreshDevices();
+  batchMode = false;
+  selectedServiceAccountId = serviceAccountId;
+  deviceWorkflowActive = true;
+  const progress = viewProgress(serviceAccountId);
+  reachedIps = progress.ipMatched;
+  reachedLogs = progress.logsDownloaded;
+  reachedDiagnosis = progress.errorReported;
+  reportReady = progress.errorReported;
+  reportChecked = progress.errorReported;
+  reportManual = false;
+  const step = !progress.ipMatched ? 2 : !progress.logsDownloaded ? 3 : !progress.errorReported ? 4 : 5;
+  await goToStep(step);
+}
+
+async function renderErrorReports(token = deskRenderToken) {
+  if (!deskAtContent()) {
+    dbBody.innerHTML = `<h2>Error reports</h2>${renderDeskFolders()}${deskBack()}`;
+    return;
+  }
+  dbBody.innerHTML = `<h2>Error reports</h2>${renderDeskFolders()}<p class="hint">${t("Φορτώνεται...")}</p>`;
   const result = await deskFetch(`/api/desk/errors?${deskQuery()}`);
+  if (token !== deskRenderToken) {
+    return;
+  }
   const rows = Array.isArray(result.payload) ? result.payload : [];
+  const progressResult = await deskFetch(`/api/desk/progress?${deskQuery()}`);
+  const progressRows = Array.isArray(progressResult.payload) ? progressResult.payload : [];
+  progressRows.forEach(applyStoredProgress);
+  const missingReport = progressRows.filter((row) => row.findingsReady && !row.errorReported);
+  if (token !== deskRenderToken) {
+    return;
+  }
   const hint = result.error || (errorView === "kind"
     ? "Κάθε γραμμή είναι μία συσκευή με αυτό το σφάλμα, και η ημερομηνία της καταχώρησης. Η ίδια συσκευή ξαναφαίνεται αν το σφάλμα καταχωρήθηκε δεύτερη φορά."
     : "Κάθε γραμμή είναι μία καταχώρηση. Δύο γραμμές στην ίδια συσκευή σημαίνουν δύο καταχωρήσεις σφάλματος.");
@@ -1238,11 +1682,19 @@ async function renderErrorReports() {
           ${ERROR_KINDS.map(([code, label]) => `<option value="${code}">${escapeHtml(label)}</option>`).join("")}
         </select>
       </label>
-      <label>Ημερομηνία <input name="occurredOn" type="date" value="${todayInput()}" required></label>
+      <label>Ημερομηνία <input name="occurredOn" class="day-input" inputmode="numeric" placeholder="dd/mm/yyyy" value="${formatFileDay(todayInput())}" required></label>
       <button type="submit">Καταχώρηση</button>
     </form>
     <p id="error-entry-status" class="hint"></p>
+    ${missingReport.map((row) => `
+      <form class="catalog-form" onsubmit="return saveOtherError(event, '${escapeHtml(row.serviceAccountId)}')">
+        <p class="hint">${escapeHtml(row.serviceAccountId)} · ${t("Έχει πόρισμα και δεν έχει error report.")}</p>
+        ${progressBoxes(row.serviceAccountId)}
+        <label>${t("ποιο είναι το σφάλμα")} <input name="note" required></label>
+        <button type="submit">${t("Other")}</button>
+      </form>`).join("")}
     ${result.error ? "" : (rows.length ? (errorView === "kind" ? renderErrorsByKind(rows) : renderErrorsByDevice(rows)) : `<p class="hint">Καμία καταχώρηση ακόμη μέσα στο ${scopePlace()}.</p>`)}
+    ${deskBack()}
   `;
 }
 
@@ -1251,7 +1703,13 @@ async function addErrorEntry(event) {
   const data = new FormData(event.target);
   const id = String(data.get("serviceAccountId") || "").trim().toUpperCase();
   const errorKind = String(data.get("errorKind") || "");
-  const occurredOn = String(data.get("occurredOn") || "");
+  const occurredOn = isoFromDisplay(data.get("occurredOn"));
+  if (!occurredOn) {
+    if (status) {
+      status.textContent = t("Γράψε την ημερομηνία ως dd/mm/yyyy.");
+    }
+    return false;
+  }
   const status = document.querySelector("#error-entry-status");
   if (!/^CTVM\d{8}$/.test(id)) {
     if (status) {
@@ -1284,7 +1742,7 @@ function renderErrorsByDevice(rows) {
   });
   return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([id, entries]) => `
     <details open>
-      <summary class="mono">${escapeHtml(id)} · ${escapeHtml(registrationsLabel(entries.length))}</summary>
+      <summary class="mono">${escapeHtml(id)} · ${escapeHtml(registrationsLabel(entries.length))} ${progressBoxes(id)}</summary>
       <div class="table-wrap desk-table">
         <table>
           <thead><tr><th>Ημερομηνία</th><th>Τύπος σφάλματος</th></tr></thead>
@@ -1292,7 +1750,7 @@ function renderErrorsByDevice(rows) {
             ${entries.map((entry) => `
               <tr>
                 <td>${escapeHtml(formatFileDay(entry.occurredOn))}</td>
-                <td>${escapeHtml(errorKindLabel(entry.errorKind))}</td>
+                <td>${escapeHtml(errorKindLabel(entry.errorKind))}${entry.note ? ` · ${escapeHtml(entry.note)}` : ""}</td>
               </tr>`).join("")}
           </tbody>
         </table>
@@ -1358,17 +1816,66 @@ function verdictClass(value) {
   return "verdict-miss";
 }
 
-async function renderCtvmIps() {
+async function renderCtvmIps(token = deskRenderToken) {
   if (!deskAtContent()) {
-    dbBody.innerHTML = `<h2>CTVM IPs</h2>${renderDeskFolders()}`;
+    dbBody.innerHTML = `<h2>CTVM IPs</h2>${renderDeskFolders()}${deskBack()}`;
     return;
   }
+  const catalog = await fetchJson("/api/devices");
+  if (token !== deskRenderToken) {
+    return;
+  }
+  const fromFiles = catalogIpsForScope(Array.isArray(catalog) ? catalog : []);
+  paintCtvmIps(fromFiles, null);
   const result = await deskFetch(`/api/desk/ips?${deskQuery()}`);
-  const mappings = Array.isArray(result.payload) ? result.payload : [];
+  if (token !== deskRenderToken) {
+    return;
+  }
+  const fromDesk = Array.isArray(result.payload) ? result.payload : [];
+  paintCtvmIps(mergeScopeIps(fromFiles, fromDesk), result.error);
+}
+
+function catalogIpsForScope(rows) {
+  return rows.filter((row) => ipSourceInScope(row));
+}
+
+function ipSourceInScope(row) {
+  const source = String(row.source || "");
+  const digits = digitsOf(row.serviceAccountId);
+  if (deskOperator === "OASA") {
+    if (source === "Ips_Oasa_Tram") return deskNetwork === "TRAM";
+    if (source === "Ips_Oasa_Metro") return deskNetwork === "METRO";
+    return source === "manual" && digits.startsWith("5");
+  }
+  if (source === "Ips_TVM360" || source === "Ips_Mobile") return true;
+  return source === "manual" && (digits.startsWith("36") || digits.startsWith("4"));
+}
+
+function mergeScopeIps(fromFiles, fromDesk) {
+  const byDigits = new Map(fromFiles.map((row) => [digitsOf(row.serviceAccountId), row]));
+  fromDesk.forEach((row) => {
+    const key = digitsOf(row.serviceAccountId);
+    const current = byDigits.get(key) || {};
+    byDigits.set(key, {
+      ...current,
+      ...row,
+      busNo: row.busNo || current.busNo || "",
+      terminalCode: row.terminalCode || current.terminalCode || "",
+      stationName: row.stationName || current.stationName || ""
+    });
+  });
+  return [...byDigits.values()].sort((a, b) => String(a.serviceAccountId).localeCompare(String(b.serviceAccountId)));
+}
+
+function paintCtvmIps(mappings, deskError) {
+  const note = deskError
+    ? t("Τα JSON είναι εδώ. Η MySQL είναι κλειστή, οπότε φαίνονται οι IP των αρχείων.")
+    : t("Οι IP των JSON και ό,τι έχει γραφτεί στη βάση.");
   dbBody.innerHTML = `
     <h2>CTVM IPs</h2>
     ${renderDeskFolders()}
-    <p class="hint">${result.error || `Κάθε συσκευή του ${scopePlace()} με τη δική της IP. Η χειροκίνητη γραμμή γράφεται και στη ροή της διερεύνησης.`}</p>
+    <p class="hint">${note} ${mappings.length} ${t("συσκευές")}.</p>
+    <label class="ip-filter">${t("Αναζήτηση")} <input id="ip-filter" placeholder="CTVM ή IP" oninput="filterIpTable(this.value)"></label>
     <form id="manual-ip-form" class="catalog-form" onsubmit="return saveManualCatalog(event)">
       <label>CTVM / ServiceAccountID <input name="serviceAccountId" placeholder="CTVM46240918" autocomplete="off" required></label>
       <label>IP <input name="ipAddress" placeholder="10.249.19.21" autocomplete="off" required></label>
@@ -1379,7 +1886,7 @@ async function renderCtvmIps() {
       <button type="submit">Αποθήκευση χειροκίνητα</button>
     </form>
     <p id="manual-ip-status" class="hint"></p>
-    <p class="hint">${mappings.length ? `${mappings.length} συσκευές μέσα στο ${scopePlace()}.` : `Καμία συσκευή ακόμη μέσα στο ${scopePlace()}.`}</p>
+    <div id="ip-catalog-table">
     ${renderTable(
       deskOperator === "OASA" ? ["CTVM", "IP", "Τερματικό", "Σταθμός", "Τύπος", "Πηγή", "Updated"] : ["CTVM", "IP", "Όχημα", "Τύπος", "Πηγή", "Updated"],
       mappings.map((item) => deskOperator === "OASA" ? [
@@ -1389,17 +1896,26 @@ async function renderCtvmIps() {
         item.stationName || "",
         item.mobility,
         item.source,
-        formatDate(item.updatedAt)
+        String(item.source || "").startsWith("Ips_") ? "" : formatDate(item.updatedAt)
       ] : [
         item.serviceAccountId,
         item.ipAddress,
         item.busNo || "",
         item.mobility,
         item.source,
-        formatDate(item.updatedAt)
+        String(item.source || "").startsWith("Ips_") ? "" : formatDate(item.updatedAt)
       ])
     )}
+    </div>
+    ${deskBack()}
   `;
+}
+
+function filterIpTable(value) {
+  const needle = String(value || "").trim().toLowerCase();
+  document.querySelectorAll("#ip-catalog-table tbody tr").forEach((row) => {
+    row.hidden = needle.length > 0 && !row.innerText.toLowerCase().includes(needle);
+  });
 }
 
 async function saveManualCatalog(event) {
@@ -1456,24 +1972,47 @@ async function saveManualCatalog(event) {
   return false;
 }
 
-async function renderExcelArchive() {
+async function renderExcelArchive(token = deskRenderToken) {
   if (!deskAtContent()) {
-    dbBody.innerHTML = `<h2>General</h2>${renderDeskFolders()}`;
+    dbBody.innerHTML = `<h2>General</h2>${renderDeskFolders()}${deskBack()}`;
     return;
   }
+  dbBody.innerHTML = `<h2>General</h2>${renderDeskFolders()}<p class="hint">${t("Φορτώνεται...")}</p>`;
   const casesResult = generalMode === "exceptions" ? await deskFetch(`/api/desk/cases?${deskQuery()}`) : { payload: [], error: null };
-  const cases = Array.isArray(casesResult.payload) ? casesResult.payload : [];
-  const linesResult = generalMode === "devices" ? await deskFetch(`/api/desk/lines?${deskQuery()}`) : { payload: [], error: null };
+  if (token !== deskRenderToken) {
+    return;
+  }
+  const cases = uniqueExcelCases(Array.isArray(casesResult.payload) ? casesResult.payload : []);
+  const focused = generalMode === "exceptions" && deskCaseFocus;
+  const linesResult = generalMode === "devices" || focused
+    ? await deskFetch(`/api/desk/lines?${deskQuery()}${focused ? `&caseId=${encodeURIComponent(deskCaseFocus)}` : ""}`)
+    : { payload: [], error: null };
   const lines = Array.isArray(linesResult.payload) ? linesResult.payload : [];
+  const progressResult = await deskFetch(`/api/desk/progress?${deskQuery()}`);
+  if (Array.isArray(progressResult.payload)) {
+    progressResult.payload.forEach(applyStoredProgress);
+  }
   const legacy = deskOperator === "OSETH" && generalMode === "exceptions" ? await fetchJson("/api/imports") : [];
+  if (token !== deskRenderToken) {
+    return;
+  }
   dbBody.innerHTML = `
     <h2>General</h2>
     ${renderDeskFolders()}
-    <p class="hint">${casesResult.error || linesResult.error || (generalMode === "exceptions"
-      ? "Τα Excel που τάισαν αυτές τις συσκευές. Η ημερομηνία αλλάζει αν διαβάστηκε λάθος. Το 02 και το 03 μετριούνται χωριστά. YES είναι επιστροφή, NO είναι μη επιστροφή."
-      : "Κάθε CTVM μένει χωριστά, με το δικό του ιστορικό, είτε ήρθε από Excel είτε καταχωρήθηκε μόνη της.")}</p>
-    ${generalMode === "exceptions" ? renderDeskFiles(cases) : renderDeskDevices(lines)}
-    ${deskOperator === "OSETH" && generalMode === "exceptions" ? renderLegacyFiles(legacy) : ""}
+    <p class="hint">${casesResult.error || linesResult.error || (deskResultLines
+      ? t("Τα αποτελέσματα της συσκευής. Η επεξεργασία έχει κλείσει.")
+      : generalMode === "exceptions"
+      ? t("Κάθε Excel γράφεται μία φορά. Η ημερομηνία είναι dd/mm/yyyy και διορθώνεται αν το αρχείο δεν την έδωσε.")
+      : t("Κάθε συσκευή έχει μία διερεύνηση ανά ημέρα. Αν λείπει βήμα, η συνέχεια ανοίγει από εκεί."))}</p>
+    ${generalMode === "devices" ? (Array.isArray(progressResult.payload) ? progressResult.payload : []).filter((row) => row.findingsReady && !row.errorReported).map((row) => `
+      <form class="catalog-form" onsubmit="return saveOtherError(event, '${escapeHtml(row.serviceAccountId)}')">
+        <p class="hint">${escapeHtml(row.serviceAccountId)} · ${t("Έχει πόρισμα και δεν έχει error report.")}</p>
+        <label>${t("ποιο είναι το σφάλμα")} <input name="note" required></label>
+        <button type="submit">${t("Other")}</button>
+      </form>`).join("") : ""}
+    ${deskResultLines ? renderDeskResult(deskResultLines) : (focused ? renderInvestigationList(lines, true) : (generalMode === "exceptions" ? renderDeskFiles(cases) : renderInvestigationList(lines, false)))}
+    ${deskOperator === "OSETH" && generalMode === "exceptions" && !focused && !deskResultLines ? renderLegacyFiles(legacy) : ""}
+    ${focused || deskResultLines ? "" : deskBack()}
   `;
 }
 
@@ -1492,7 +2031,7 @@ function renderDeskFiles(cases) {
         <tbody>
           ${cases.map((item) => `
             <tr>
-              <td><input type="date" data-case-date="${item.id}" value="${item.fileDate ? String(item.fileDate).slice(0, 10) : ""}"></td>
+              <td>${dayField(`data-case-date="${item.id}"`, item.fileDate)}</td>
               <td>${escapeHtml(item.origin === "device" ? (item.serviceAccountId || "Συσκευή") : (item.fileName || ""))}</td>
               <td>${item.code02Count}</td>
               <td>${item.code03Count}</td>
@@ -1508,54 +2047,84 @@ function renderDeskFiles(cases) {
                   <option value="NO" ${item.conclusion === "NO" ? "selected" : ""}>NO όχι</option>
                 </select>
               </td>
-              <td><button type="button" data-desk-resume="${item.id}">Άνοιγμα</button></td>
+              <td><button type="button" data-desk-open="${item.id}">${t("Συσκευές")}</button></td>
             </tr>`).join("")}
         </tbody>
       </table>
-    </div>`;
+    </div>
+    <p id="desk-date-status" class="hint"></p>`;
 }
 
-function renderDeskDevices(lines) {
-  const groups = new Map();
-  lines.forEach((line) => {
-    const id = line.serviceAccountId || "—";
-    const group = groups.get(id) || [];
-    group.push(line);
-    groups.set(id, group);
+function renderInvestigationList(lines, fromExcel) {
+  const byDevice = new Map();
+  investigationGroups(lines).forEach((group) => {
+    const id = group[0].serviceAccountId || "—";
+    const history = byDevice.get(id) || [];
+    history.push(group);
+    byDevice.set(id, history);
   });
-  if (!groups.size) {
-    return `<p class="hint">Καμία συσκευή ακόμη μέσα στο ${scopePlace()}.</p>`;
+  const close = fromExcel ? deskCloseButton() : "";
+  if (!byDevice.size) {
+    return `<p class="hint">${fromExcel ? t("Αυτό το Excel δεν έχει συσκευές.") : `Καμία συσκευή ακόμη μέσα στο ${scopePlace()}.`}</p>${close}`;
   }
-  return [...groups.entries()].map(([id, history]) => `
+  return `${[...byDevice.entries()].map(([id, days]) => {
+    const sample = days[0][0];
+    const station = days.flat().find((line) => line.stationName)?.stationName;
+    const terminal = days.flat().find((line) => line.terminalCode)?.terminalCode;
+    return `
     <details open>
-      <summary class="mono">${escapeHtml(id)}${deskOperator === "OASA" ? ` · ${escapeHtml(history.find((line) => line.stationName)?.stationName || "χωρίς σταθμό")}${history.find((line) => line.terminalCode) ? ` · τερματικό ${escapeHtml(history.find((line) => line.terminalCode).terminalCode)}` : ""}` : ""} · ${escapeHtml(history[0].faultType || "χωρίς τύπο σφάλματος")}</summary>
+      <summary class="mono">${escapeHtml(id)}${deviceIsComplete(id) ? ` · ${t("Ολοκληρώθηκε")}` : ""}${deskOperator === "OASA" ? ` · ${escapeHtml(station || "χωρίς σταθμό")}${terminal ? ` · τερματικό ${escapeHtml(terminal)}` : ""}` : ""} ${progressBoxes(id)}</summary>
       <div class="table-wrap desk-table">
         <table>
-          <thead><tr><th>Ημερομηνία</th>${deskOperator === "OASA" ? "<th>Τερματικό</th><th>Σταθμός</th>" : ""}<th>Προέλευση</th><th>Κωδικός</th><th>Τύπος</th><th>Logs</th><th>Κατάσταση</th><th>Συμπέρασμα</th><th></th></tr></thead>
+          <thead><tr><th>Ημερομηνία</th>${deskOperator === "OASA" ? "<th>Τερματικό</th><th>Σταθμός</th>" : ""}<th>Προέλευση</th><th>Συναλλαγές</th><th>Συμπέρασμα</th><th></th></tr></thead>
           <tbody>
-            ${history.map((line) => `
+            ${days.map((group) => {
+              const line = group[0];
+              return `
               <tr>
-                <td>${escapeHtml(line.fileDate ? formatFileDay(line.fileDate) : "")}</td>
+                <td>${escapeHtml(formatFileDay(lineDay(line)))}</td>
                 ${deskOperator === "OASA" ? `<td>${escapeHtml(line.terminalCode || "")}</td><td>${escapeHtml(line.stationName || "")}</td>` : ""}
-                <td>${escapeHtml(line.origin === "device" ? "συσκευή" : (line.fileName || "excel"))}</td>
-                <td>${escapeHtml(line.resultCode || "")}</td>
-                <td><input data-line-fault="${line.id}" value="${escapeHtml(line.faultType || "")}"></td>
-                <td><input type="checkbox" data-line-logs="${line.id}" ${line.logsDownloaded ? "checked" : ""}></td>
-                <td>${escapeHtml(statusText(line.investigationStatus))}</td>
-                <td>
-                  <select data-line-conclusion="${line.id}">
-                    <option value="" ${line.conclusion ? "" : "selected"}>—</option>
-                    <option value="YES" ${line.conclusion === "YES" ? "selected" : ""}>YES</option>
-                    <option value="NO" ${line.conclusion === "NO" ? "selected" : ""}>NO</option>
-                  </select>
-                </td>
-                <td><button type="button" data-desk-resume="${line.caseId}">Άνοιγμα</button></td>
-              </tr>`).join("")}
+                <td>${escapeHtml(line.origin === "device" ? t("συσκευή") : (line.fileName || "excel"))}</td>
+                <td>${group.length}</td>
+                <td>${escapeHtml(line.conclusion || "—")}</td>
+                <td>${deskDeviceAction(line)}</td>
+              </tr>`;
+            }).join("")}
           </tbody>
         </table>
       </div>
-    </details>
-  `).join("");
+    </details>`;
+  }).join("")}${close}`;
+}
+
+function deskDeviceAction(line) {
+  const id = line.serviceAccountId || "";
+  const day = lineDay(line);
+  const attrs = `data-desk-device="${escapeHtml(id)}" data-desk-day="${escapeHtml(day)}"`;
+  if (deviceIsComplete(id)) {
+    return `<span class="device-done">${t("Ολοκληρώθηκε")}</span> <button type="button" data-desk-view="${line.caseId}" ${attrs}>${t("Αποτελέσματα")}</button>`;
+  }
+  return `<button type="button" data-desk-continue="${line.caseId}" ${attrs}>${t("Συνέχεια")}</button>`;
+}
+
+function deskCloseButton() {
+  return `<div class="actions actions-back"><button type="button" data-desk-close="1">${t("Πίσω")}</button></div>`;
+}
+
+function renderDeskResult(lines) {
+  const line = lines[0];
+  if (!line) {
+    return `<p class="hint">${t("Δεν βρέθηκαν αποτελέσματα.")}</p>${deskCloseButton()}`;
+  }
+  const id = line.serviceAccountId || "";
+  const progress = viewProgress(id);
+  return `
+    <p class="scope-current">${escapeHtml(id)} · ${escapeHtml(formatFileDay(lineDay(line)))} · ${t("Ολοκληρώθηκε")}</p>
+    ${progressBoxes(id)}
+    <p class="hint">${t("Τύπος σφάλματος")}: ${escapeHtml(errorKindLabel(progress.errorKind) || "—")}${progress.errorNote ? ` · ${escapeHtml(progress.errorNote)}` : ""}</p>
+    <p class="hint">${t("Συμπέρασμα")}: ${escapeHtml(line.conclusion || "—")} · ${escapeHtml(line.fileName || t("συσκευή"))}</p>
+    ${deskCloseButton()}
+  `;
 }
 
 function renderLegacyFiles(batches) {
@@ -1587,9 +2156,9 @@ function renderLegacyFiles(batches) {
 }
 
 function statusText(value) {
-  if (value === "logs") return "έχουν κατέβει logs";
-  if (value === "concluded") return "συμπέρασμα";
-  return "ανοιχτή";
+  if (value === "logs") return t("έχουν κατέβει logs");
+  if (value === "concluded") return t("συμπέρασμα");
+  return t("ανοιχτή");
 }
 
 function formatFileDay(value) {
@@ -1601,6 +2170,56 @@ function formatFileDay(value) {
     return String(value);
   }
   return `${day}/${month}/${year}`;
+}
+
+function isoFromDisplay(value) {
+  const match = String(value || "").trim().match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (!match) {
+    return null;
+  }
+  const day = Number(match[1]);
+  const month = Number(match[2]);
+  const year = Number(match[3]);
+  const date = new Date(year, month - 1, day);
+  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) {
+    return null;
+  }
+  return `${match[3]}-${match[2]}-${match[1]}`;
+}
+
+function dayField(attr, value) {
+  const shown = value ? formatFileDay(value) : "";
+  const text = shown === "Χωρίς ημερομηνία" ? "" : shown;
+  return `<input class="day-input" inputmode="numeric" placeholder="dd/mm/yyyy" ${attr} value="${escapeHtml(text)}">`;
+}
+
+function lineDay(line) {
+  const transaction = line?.transactionDate ? String(line.transactionDate).slice(0, 10) : "";
+  const file = line?.fileDate ? String(line.fileDate).slice(0, 10) : "";
+  return transaction || file;
+}
+
+function uniqueExcelCases(cases) {
+  const byName = new Map();
+  cases.forEach((item) => {
+    const key = String(item.fileName || item.id || "").trim().toLowerCase();
+    const current = byName.get(key);
+    if (!current || String(item.importedAt || "") > String(current.importedAt || "")) {
+      byName.set(key, item);
+    }
+  });
+  return [...byName.values()];
+}
+
+function investigationGroups(lines) {
+  const groups = new Map();
+  lines.forEach((line) => {
+    const key = `${line.serviceAccountId || ""}|${lineDay(line)}`;
+    const group = groups.get(key) || [];
+    group.push(line);
+    groups.set(key, group);
+  });
+  return [...groups.values()];
 }
 
 function statusLabel(decision) {
@@ -1618,14 +2237,17 @@ async function resumeBatch(batchId) {
   fileName = stored[0].fileName || "";
   importedRows = stored.map(storedToWorkingRow);
   currentView = "flow";
-  reachedIps = false;
+  reachedIps = true;
+  reachedLogs = true;
+  reachedDiagnosis = true;
+  reportReady = true;
   lastFindings = [];
   refreshDevices();
   if (devices.length) {
     await goToStep(2);
     return;
   }
-  currentStep = 4;
+  currentStep = 5;
   renderApp();
 }
 
@@ -1670,33 +2292,36 @@ function renderIps() {
     </div>
     <pre id="ip-log" class="run-log"></pre>
     <div class="actions">
-    ${deviceWorkflowActive
-          ? `<button type="button" onclick="returnToDeviceList()">Πίσω στις συσκευές</button>`
-          : `<button type="button" onclick="goToStep(1)">Πίσω στο Excel</button>`
-}
       <button type="button" id="ssh-ping" onclick="runPingForCurrentMode()" disabled>Ping</button>
-      <button type="button" class="primary" id="to-logs" onclick="goToStep(3)" disabled> Συνέχεια στα logs </button>
+      <button type="button" class="primary" id="to-logs" onclick="goToStep(3)" disabled>${t("Συνέχεια στα Logs")}</button>
+    </div>
+    <div class="actions actions-back">
+      ${deviceWorkflowActive
+          ? `<button type="button" onclick="returnToDeviceList()">${t("Πίσω στις συσκευές")}</button>`
+          : `<button type="button" onclick="goToStep(1)">${t("Πίσω στο Excel")}</button>`}
     </div>
   `;
+  refreshContinueToLogs();
+  noteKnownProgress();
   resolveIpsFromFiles();
 }
 
 function ipIntro() {
   if (isOasaFlow()) {
     return {
-      title: "Συσκευές ΟΑΣΑ",
-      hint: "Η IP, ο αριθμός τερματικού και ο σταθμός έρχονται από το Ips_Oasa.json ή από τη βάση. Αν λείπει η IP, γράψ’ την εδώ. Το ping και το κατέβασμα logs είναι τα ίδια με τον OSETH."
+      title: t("Συσκευές ΟΑΣΑ"),
+      hint: t("Η IP, ο αριθμός τερματικού και ο σταθμός έρχονται από το Ips_Oasa.json ή από τη βάση. Αν λείπει η IP, γράψ’ την εδώ. Το ping και το κατέβασμα logs είναι τα ίδια με τον OSETH.")
     };
   }
   if (importProfile === "DEVICE") {
     return {
-      title: "Καταχωρημένη συσκευή",
-      hint: "Η IP έρχεται από τη βάση ή από τα αρχεία. Αν λείπει, γράψ’ την εδώ. Μετά είναι ping και logs, όπως σε κάθε συσκευή."
+      title: t("Καταχωρημένη συσκευή"),
+      hint: t("Η IP έρχεται από τη βάση ή από τα αρχεία. Αν λείπει, γράψ’ την εδώ. Μετά είναι ping και logs, όπως σε κάθε συσκευή.")
     };
   }
   return {
-    title: "Συσκευές τύπου 02",
-    hint: "IP και όχημα από Ips_TVM360.json / Ips_Mobile.json. Αν λείπει κάτι, γράψε το — πηγαίνει στη βάση CTVM IPs ως χειροκίνητο."
+    title: t("Συσκευές τύπου 02"),
+    hint: t("IP και όχημα από Ips_TVM360.json / Ips_Mobile.json. Αν λείπει κάτι, γράψε το — πηγαίνει στη βάση CTVM IPs ως χειροκίνητο.")
   };
 }
 
@@ -1704,16 +2329,10 @@ function renderDeviceRows() {
   const oasa = isOasaFlow();
   return `
     <div class="device-row ip-row${oasa ? " oasa-row" : ""}" style="color:var(--muted); font-size:11px; letter-spacing:.04em; text-transform:uppercase;">
-      <span>CTVM</span><span>Τύπος</span><span>IP</span>${oasa ? "<span>Τερματικό</span><span>Σταθμός</span>" : "<span>Όχημα</span>"}<span>Ping</span>
+      <span>CTVM</span><span>${t("Τύπος")}</span><span>IP</span>${oasa ? `<span>${t("Τερματικό")}</span><span>${t("Σταθμός")}</span>` : `<span>${t("Όχημα")}</span>`}<span>Ping</span>
     </div>
-    ${(deviceWorkflowActive
-          ? devices.filter((device) =>
-              device.serviceAccountId ===
-              investigationDevices.find(
-                  (item) => item.id === selectedInvestigationDeviceId
-              )?.serviceAccountId
-          )
-          : devices).map((device) => `
+    ${workingDevices().map((device) => `
+      <div class="device-progress-line">${batchCheck(device)}${progressBoxes(device.serviceAccountId)}${deviceIsComplete(device.serviceAccountId) ? `<span class="done-label">${t("Ολοκληρώθηκε")}</span>` : ""}</div>
       <div class="device-row ip-row${oasa ? " oasa-row" : ""}">
         <span class="mono">${escapeHtml(device.serviceAccountId)}</span>
         <span>${mobilityLabel(device.mobility)}</span>
@@ -1758,6 +2377,7 @@ async function resolveIpsFromFiles() {
       continue;
     }
     if (device.ip && (device.ipSource === "Ips_Oasa" || device.ipSource === "manual")) {
+      markDeviceProgress(device.serviceAccountId, { ipMatched: true });
       continue;
     }
     device.ip = hit.ipAddress;
@@ -1767,6 +2387,9 @@ async function resolveIpsFromFiles() {
     device.ipSource = hit.source;
     device.pingReachable = null;
     device.pingLabel = "";
+    if (device.ip) {
+      markDeviceProgress(device.serviceAccountId, { ipMatched: true });
+    }
   }
   const list = document.querySelector("#ip-devices");
   if (list) {
@@ -1774,6 +2397,7 @@ async function resolveIpsFromFiles() {
   }
   const missing = payload.missing || [];
   refreshPingButton();
+  refreshContinueToLogs();
   setIpLog([
     `JSON κατάλογος: ${payload.catalogCount} συσκευές.`,
     `Βρέθηκαν (JSON ή χειροκίνητα): ${payload.matchedCount}.`,
@@ -1794,15 +2418,11 @@ function devicesWithIp() {
 
 function runPingForCurrentMode() {
     if (deviceWorkflowActive) {
-        const selectedDevice = investigationDevices.find(
-            (item) => item.id === selectedInvestigationDeviceId
-        );
-
-        if (!selectedDevice) {
+        const serviceAccountId = activeServiceAccountId();
+        if (!serviceAccountId) {
             return;
         }
-
-        pingDevices(selectedDevice.serviceAccountId);
+        pingDevices(serviceAccountId);
         return;
     }
 
@@ -1870,19 +2490,14 @@ async function pingDevices(serviceAccountId = null) {
     const continueButton = document.querySelector("#to-logs");
 
     if (continueButton) {
-        const selectedDevice = investigationDevices.find(
-            (item) => item.id === selectedInvestigationDeviceId
-        );
-
+        const serviceAccountId = activeServiceAccountId();
         const sourceDevice = deviceWorkflowActive
-            ? devices.find(
-                (item) => item.serviceAccountId === selectedDevice?.serviceAccountId
-            )
+            ? devices.find((item) => item.serviceAccountId === serviceAccountId)
             : null;
 
         const canContinue = deviceWorkflowActive
-            ? readyToDownload(sourceDevice || {})
-            : devicesWithIp().some(readyToDownload);
+            ? (hasDeviceLog(sourceDevice) || readyToDownload(sourceDevice || {}))
+            : workingDevices().some((device) => hasDeviceLog(device) || readyToDownload(device));
 
         continueButton.disabled = !canContinue;
     }
@@ -1903,22 +2518,40 @@ function setIpLog(text) {
 }
 
 function readyToDownload(device) {
-  return Boolean(device.ip) && device.pingReachable === true;
+  return Boolean(device?.ip) && device.pingReachable === true;
+}
+
+function refreshContinueToLogs() {
+  const button = document.querySelector("#to-logs");
+  if (!button) {
+    return;
+  }
+  button.disabled = !workingDevices().some((device) => hasDeviceLog(device) || readyToDownload(device));
+}
+
+function noteKnownProgress() {
+  for (const device of devices) {
+    const current = progressFor(device.serviceAccountId);
+    const patch = {};
+    if (device.ip && !current.ipMatched) {
+      patch.ipMatched = true;
+    }
+    if (device.localPath && !current.logsDownloaded) {
+      patch.logsDownloaded = true;
+    }
+    if (Object.keys(patch).length) {
+      markDeviceProgress(device.serviceAccountId, patch);
+    }
+  }
 }
 
 function renderDownload() {
-    const visibleDevices = deviceWorkflowActive
-        ? devices.filter((device) =>
-            device.serviceAccountId ===
-            investigationDevices.find(
-                (item) => item.id === selectedInvestigationDeviceId
-            )?.serviceAccountId
-        )
-        : devices;
+    const visibleDevices = workingDevices();
 
-    const readyDevices = visibleDevices.filter(readyToDownload);
+    const already = visibleDevices.filter((device) => hasDeviceLog(device));
+    const readyDevices = visibleDevices.filter((device) => !hasDeviceLog(device) && readyToDownload(device));
     const skippedDevices = visibleDevices.filter(
-        (device) => !readyToDownload(device)
+        (device) => !hasDeviceLog(device) && !readyToDownload(device)
     );
   const fixed = readyDevices.filter((device) => device.mobility === "Fixed");
   const mobile = readyDevices.filter((device) => device.mobility === "Mobile");
@@ -1926,7 +2559,8 @@ function renderDownload() {
 
   dlBody.innerHTML = `
     <h2>Logs</h2>
-    <p class="hint">Θα κατέβουν ${readyDevices.length} συσκευές με επιτυχές ping${skippedDevices.length ? `. ${skippedDevices.length} με αποτυχία ping δεν κατεβαίνουν` : ""}. Middleware: το nlog. Κινητό: κατεβαίνει το zip και γίνεται extract. Άλλο service: journalctl στο home και κατέβασμα από εκεί. Φάκελος: Desktop\\Amco files\\logs\\OSETH.</p>
+    <p class="hint">Θα κατέβουν ${readyDevices.length} συσκευές με επιτυχές ping${already.length ? `. ${already.length} έχουν ήδη log και δεν χρειάζονται ping` : ""}${skippedDevices.length ? `. ${skippedDevices.length} χωρίς log και χωρίς επιτυχές ping δεν κατεβαίνουν` : ""}. Middleware: το nlog. Κινητό: κατεβαίνει το zip και γίνεται extract. Άλλο service: journalctl στο home και κατέβασμα από εκεί. Φάκελος: Desktop\\Amco files\\logs\\OSETH.</p>
+    ${already.length ? `<h3>${t("Έχουν ήδη log")}</h3>${deviceMiniList(already)}` : ""}
     <div class="split">
       <div>
         <h3>Σταθερά</h3>
@@ -1939,18 +2573,15 @@ function renderDownload() {
     </div>
     ${other.length ? `<p class="hint">Άγνωστος τύπος: ${other.map((device) => device.serviceAccountId).join(", ")}</p>` : ""}
     ${skippedDevices.length ? `<h3>Δεν κατεβαίνουν</h3><p class="hint">Αποτυχία ping. Μπορείς να αφήσεις το αρχείο χειροκίνητα.</p>${deviceMiniList(skippedDevices)}` : ""}
-    <h3 class="screen-next">Συναλλαγές στο log</h3>
-    <p class="hint">Κλικ σε μια συναλλαγή. Στο middleware κρατιούνται οι γραμμές ανάμεσα στο Selecting product πάνω από την ώρα και στο επόμενο. OSETH: η ώρα είναι τα ψηφία 6–9 του Transaction ID. ΟΑΣΑ: η ώρα της ημερομηνίας συναλλαγής. Άλλο service: ολόκληρο το αρχείο.</p>
-    <div id="log-cases">${renderLogCases()}</div>
-    <section id="log-slice" class="log-slice" hidden></section>
     <pre id="dl-log" class="run-log"></pre>
     <div class="actions">
-<div class="actions">
-  ${deviceWorkflowActive
-          ? `<button type="button" onclick="returnToDeviceList()">Πίσω στις συσκευές</button>`
-          : `<button type="button" id="back-tb" onclick="goToStep(2)">Πίσω στις IPs</button>`
-  }      <button type="button" class="primary" id="start-download" onclick="startLogDownload()" ${readyDevices.length ? "" : "disabled"}>Κατέβασμα με scp</button>
-      <button type="button" class="primary" id="to-process" onclick="goToStep(4)">Συνέχεια στο πόρισμα</button>
+      <button type="button" class="primary" id="start-download" onclick="startLogDownload()" ${readyDevices.length ? "" : "disabled"}>${t("Κατέβασμα με scp")}</button>
+      <button type="button" class="primary" id="to-diagnosis" onclick="goToStep(4)">${t("Συνέχεια στη διάγνωση")}</button>
+    </div>
+    <div class="actions actions-back">
+      ${deviceWorkflowActive
+          ? `<button type="button" onclick="returnToDeviceList()">${t("Πίσω στις συσκευές")}</button>`
+          : `<button type="button" id="back-tb" onclick="goToStep(2)">${t("Πίσω στις IPs")}</button>`}
     </div>
   `;
 }
@@ -1960,6 +2591,7 @@ function deviceMiniList(list) {
     return `<p class="hint">Καμία συσκευή σε αυτή την ομάδα.</p>`;
   }
   return `<div class="device-list">${list.map((device) => `
+    <div class="device-progress-line">${batchCheck(device)}${progressBoxes(device.serviceAccountId)}</div>
     <div class="device-row dl-row">
       <span class="mono">${escapeHtml(device.serviceAccountId)}</span>
       <span>${mobilityLabel(device.mobility)}${device.mobility === "Mobile" ? " · zip" : ""} · ${escapeHtml(serviceLabel(device.logService))} · ${(device.logDates || []).join(", ") || "χωρίς ημερομηνία"}${device.clockTime ? " · " + escapeHtml(device.clockTime) : ""} · ${escapeHtml(pingDownloadLabel(device))}</span>
@@ -2040,6 +2672,7 @@ async function saveDeviceMapping(input) {
   } else {
     device.ipSource = "manual";
   }
+  markDeviceProgress(device.serviceAccountId, { ipMatched: true });
 }
 
 function pingDownloadLabel(device) {
@@ -2053,21 +2686,7 @@ function pingDownloadLabel(device) {
 }
 
 async function startLogDownload() {
-    const target = devices.filter((device) => {
-        if (!readyToDownload(device)) {
-            return false;
-        }
-
-        if (deviceWorkflowActive) {
-            const selectedDevice = investigationDevices.find(
-                (item) => item.id === selectedInvestigationDeviceId
-            );
-
-            return device.serviceAccountId === selectedDevice?.serviceAccountId;
-        }
-
-        return true;
-    });
+    const target = workingDevices().filter((device) => readyToDownload(device) && !hasDeviceLog(device));
   for (const device of devices) {
     if (target.includes(device)) {
       continue;
@@ -2161,6 +2780,7 @@ function applyDownloadStatus(status) {
       if (result.localPath) {
           device.localPath = result.localPath;
           noteDeskLogs(device.serviceAccountId);
+          markDeviceProgress(device.serviceAccountId, { logsDownloaded: true });
       }
 
       const investigationDevice = investigationDevices.find(
@@ -2231,6 +2851,8 @@ async function uploadManualLog(input) {
   if (device) {
     device.localPath = payload.localPath;
     device.downloadStatus = "χειροκίνητα · " + payload.fileName;
+    markDeviceProgress(device.serviceAccountId, { logsDownloaded: true });
+    noteDeskLogs(device.serviceAccountId);
   }
   renderDownload();
   setDlLog("Το " + payload.fileName + " μπήκε χειροκίνητα για " + id + ".");
@@ -2389,7 +3011,7 @@ async function openLogSlice(button) {
   const serviceAccountId = button.dataset.device || "";
   const clockTime = button.dataset.clock || "";
   const wholeFile = button.dataset.whole === "1";
-  const panel = document.querySelector("#step-download:not([hidden]) #log-slice, #step-process:not([hidden]) #log-slice");
+  const panel = document.querySelector("#step-diagnosis:not([hidden]) #log-slice, #step-process:not([hidden]) #log-slice");
   if (!panel) {
     return;
   }
@@ -2439,11 +3061,256 @@ async function openLogSlice(button) {
   panel.scrollIntoView({ block: "nearest" });
 }
 
+function renderDiagnosis() {
+  const scopeIds = new Set(workingDevices().map((device) => device.serviceAccountId));
+  const pending = needsIpRows().filter((row) => !scopeIds.size || scopeIds.has(row.immediate?.serviceAccountId));
+  const logs = workingDevices().filter((device) => device.localPath);
+  if (!pending.length) {
+    reportReady = true;
+    dxBody.innerHTML = `
+      <h2>Error report</h2>
+      <p class="hint">${t("Δεν υπάρχει γραμμή για διάγνωση. Τα αυτόματα YES και NO είναι στο πόρισμα.")}</p>
+      <div class="actions">
+        <button type="button" class="primary" onclick="goToStep(5)">${t("Πόρισμα")}</button>
+      </div>
+      <div class="actions actions-back">
+        <button type="button" onclick="goToStep(3)">${t("Πίσω στα Logs")}</button>
+      </div>`;
+    renderPipeline();
+    return;
+  }
+  const groups = deviceLogGroups(pending, logs);
+  dxBody.innerHTML = `
+    <h2>Error report</h2>
+    <p class="hint">${t("Τα επιλεγμένα logs, από Selecting product μέχρι το επόμενο Selecting product.")}</p>
+    <div id="device-logs">
+      ${groups.length ? groups.map((group) => `
+        <div class="device-log-row">
+          ${batchCheck({ serviceAccountId: group.id })}
+          <details class="device-log" data-device="${escapeHtml(group.id)}" ontoggle="loadDeviceLog(this)">
+            <summary class="mono">${escapeHtml(group.id)} · ${group.rows.length} ${progressBoxes(group.id)}</summary>
+            <div class="device-slice-host"><p class="hint">${t("Άνοιγμα των logs…")}</p></div>
+          </details>
+        </div>`).join("") : `<p class="hint">${t("Οι συναλλαγές ανοίγουν αφού κατέβει ή φορτωθεί το log.")}</p>`}
+    </div>
+    <p id="report-status" class="hint">${reportStatusText()}</p>
+    <div class="actions">
+      <button type="button" class="primary" id="run-report" onclick="runReporting()" ${logs.length ? "" : "disabled"}>${t("Reporting")}</button>
+      <input id="other-note" placeholder="${t("ποιο είναι το σφάλμα")}" ${showManualChoice() ? "" : "hidden"}>
+      <button type="button" id="other-manual" onclick="chooseManualReport()" ${showManualChoice() ? "" : "hidden"}>${t("Other")}</button>
+      <button type="button" class="primary" id="to-findings" onclick="goToStep(5)" ${devicesReadyForFindings().length ? "" : "disabled"}>${t("Πόρισμα")}</button>
+    </div>
+    <div class="actions actions-back">
+      <button type="button" onclick="goToStep(3)">${t("Πίσω στα Logs")}</button>
+    </div>`;
+  if (devicesReadyForFindings().length) {
+    reportReady = true;
+  }
+  renderPipeline();
+}
+
+function deviceLogGroups(pending, logs) {
+  const ready = new Set(logs.map((device) => device.serviceAccountId));
+  return [...ready].sort().map((id) => ({
+    id,
+    rows: pending.filter((row) => sameAccount(row.immediate?.serviceAccountId, id))
+  })).filter((group) => group.rows.length);
+}
+
+function devicesReadyForFindings() {
+  return workingDevices().filter((device) => progressFor(device.serviceAccountId).errorReported);
+}
+
+function showManualChoice() {
+  const waiting = workingDevices().filter((device) => !progressFor(device.serviceAccountId).errorReported);
+  if (!waiting.length) {
+    return false;
+  }
+  const hasLog = waiting.some((device) => device.localPath);
+  return !hasLog || reportChecked;
+}
+
+function reportStatusText() {
+  if (reportManual) {
+    return t("Other. Το σφάλμα καταχωρήθηκε και μπορείς να πας στο πόρισμα.");
+  }
+  if (reportChecked && devicesReadyForFindings().length) {
+    return t("Το report βγήκε αυτόματα.");
+  }
+  if (reportChecked && deviceSlices.some((item) => item.found && item.deviated && !item.errorKind)) {
+    return t("Αποκλίνει από το αρχέτυπο και δεν αντιστοιχεί σε κατηγορία. Πάτα Other.");
+  }
+  if (reportChecked) {
+    return t("Δεν βγήκε αυτόματο report.");
+  }
+  return "";
+}
+
+function paintReportActions() {
+  const status = document.querySelector("#report-status");
+  const other = document.querySelector("#other-manual");
+  const findings = document.querySelector("#to-findings");
+  if (status) {
+    status.textContent = reportStatusText();
+  }
+  const showOther = showManualChoice();
+  if (other) {
+    other.hidden = !showOther;
+  }
+  const note = document.querySelector("#other-note");
+  if (note) {
+    note.hidden = !showOther;
+  }
+  if (findings) {
+    findings.disabled = devicesReadyForFindings().length === 0;
+  }
+}
+
+async function loadDeviceLog(details, force = false) {
+  if ((!force && !details.open) || details.dataset.loaded === "1") {
+    return;
+  }
+  details.dataset.loaded = "1";
+  const host = details.querySelector(".device-slice-host");
+  const id = details.dataset.device;
+  const device = devices.find((item) => sameAccount(item.serviceAccountId, id) && item.localPath);
+  const rows = needsIpRows().filter((row) => sameAccount(row.immediate?.serviceAccountId, id));
+  if (!device || !host) {
+    if (host) {
+      host.innerHTML = `<p class="slice-miss">${t("Δεν υπάρχει log για αυτή τη συσκευή.")}</p>`;
+    }
+    return;
+  }
+  const blocks = [];
+  for (const row of rows) {
+    blocks.push(await fetchSliceBlock(device, row));
+  }
+  host.innerHTML = blocks.join("") || `<p class="hint">${t("Δεν υπάρχει εκκρεμής συναλλαγή για τα logs που φορτώθηκαν.")}</p>`;
+}
+
+async function fetchSliceBlock(device, row) {
+  const transactionId = row.immediate?.transactionId || "";
+  const clockTime = clockForRow(row) || "";
+  const wholeFile = row.searchMode === "range" || (row.logService && row.logService !== "middleware");
+  const title = wholeFile ? serviceLabel(row.logService) : (clockTime || transactionId || t("χωρίς ώρα"));
+  const response = await fetch("/api/logs/slice", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      path: device.localPath,
+      transactionId,
+      transactionDate: row.immediate?.transactionDate || null,
+      clockTime: clockTime || null,
+      profile: flowProfile(row),
+      wholeFile
+    })
+  });
+  const payload = await response.json().catch(() => ({}));
+  const errorKind = payload.flow?.errorKind || "";
+  const deviated = (payload.flow?.deviations || []).length > 0;
+  deviceSlices = deviceSlices.filter((item) => !(sameAccount(item.id, device.serviceAccountId) && item.tx === transactionId));
+  deviceSlices.push({ id: device.serviceAccountId, tx: transactionId, errorKind, found: Boolean(payload.found), deviated });
+  if (!response.ok || !payload.found) {
+    return `
+      <section class="flow-reading">
+        <h3 class="mono">${escapeHtml(title)}</h3>
+        <p class="slice-miss">${escapeHtml(payload.message || t("Δε βρέθηκε η συναλλαγή."))}</p>
+      </section>`;
+  }
+  const lines = (payload.lines || []).map((line) => `
+    <div class="slice-line ${escapeHtml(line.role || "between")}">
+      <span class="slice-no">${escapeHtml(line.lineNumber)}</span>
+      <span class="slice-text">${escapeHtml(line.text || "")}</span>
+    </div>`).join("");
+  return `
+    <section class="flow-reading">
+      <h3 class="mono">${escapeHtml(title)}</h3>
+      <p class="hint">${escapeHtml(payload.message || "")}</p>
+      ${renderFlow(payload.flow)}
+      <div class="slice-view">${lines}</div>
+    </section>`;
+}
+
+async function runReporting() {
+  const button = document.querySelector("#run-report");
+  if (button) {
+    button.disabled = true;
+  }
+  reportChecked = true;
+  reportManual = false;
+  const status = document.querySelector("#report-status");
+  if (status) {
+    status.textContent = t("Reporting…");
+  }
+  for (const details of document.querySelectorAll("#device-logs details")) {
+    if (batchMode && !batchSelection.has(details.dataset.device)) {
+      continue;
+    }
+    details.dataset.loaded = "";
+    await loadDeviceLog(details, true);
+  }
+  await runProcess();
+  for (const device of workingDevices()) {
+    const slices = deviceSlices.filter((item) => sameAccount(item.id, device.serviceAccountId));
+    const unmatched = slices.some((item) => item.found && item.deviated && !item.errorKind);
+    const automatic = slices.some((item) => item.found && (item.errorKind || !item.deviated));
+    if (!slices.length || unmatched || !automatic || progressFor(device.serviceAccountId).errorReported) {
+      continue;
+    }
+    const kind = slices.find((item) => item.errorKind)?.errorKind || "";
+    markDeviceProgress(device.serviceAccountId, kind
+      ? { errorReported: true, errorKind: kind }
+      : { errorReported: true });
+  }
+  reportReady = devicesReadyForFindings().length > 0;
+  paintReportActions();
+  renderPipeline();
+}
+
+function chooseManualReport() {
+  const note = String(document.querySelector("#other-note")?.value || "").trim();
+  const status = document.querySelector("#report-status");
+  if (!note) {
+    if (status) {
+      status.textContent = t("Γράψε ποιο είναι το σφάλμα.");
+    }
+    return;
+  }
+  const targets = workingDevices().filter((device) => !progressFor(device.serviceAccountId).errorReported);
+  if (!targets.length) {
+    return;
+  }
+  targets.forEach((device) => markDeviceProgress(device.serviceAccountId, {
+    errorReported: true,
+    errorKind: "other",
+    errorNote: note
+  }));
+  reportManual = true;
+  reportReady = true;
+  paintReportActions();
+  renderPipeline();
+}
+
+function saveOtherError(event, id) {
+  event.preventDefault();
+  const note = String(new FormData(event.target).get("note") || "").trim();
+  if (!note) {
+    return false;
+  }
+  markDeviceProgress(id, { errorReported: true, errorKind: "other", errorNote: note });
+  if (currentView === "flow" && currentStep === 5) {
+    renderProcess();
+  } else if (currentView === "errors") {
+    renderErrorReports();
+  } else if (currentView === "general") {
+    renderExcelArchive();
+  }
+  return false;
+}
+
 function renderProcess() {
   const yes = decisionRows("YES");
   const no = decisionRows("NO");
-  const pending = needsIpRows();
-  const logs = devices.filter((device) => device.localPath);
   prBody.innerHTML = `
     <div class="categories verdict-counts">
       <div class="result-card yes">
@@ -2467,37 +3334,32 @@ function renderProcess() {
         ${no.length ? screenTable(no, true) : ""}
       </section>
     </div>
-    ${pending.length ? `
-      <h2 class="screen-next">${importProfile === "OSETH" ? "Τύπος 02 που πέρασε από IP" : "Γραμμές που πέρασαν από IP"}</h2>
-      <p class="hint">${countLabel(pending.length, "συναλλαγή", "συναλλαγές")} · ${countLabel(logs.length, "log", "logs")}. Αυτές δεν είναι ακόμα YES ή NO. Η επεξεργασία ψάχνει μόνο αυτά τα Transaction ID, μόνο κάρτα.</p>
-      ${renderTable(
-        ["ServiceAccountID", "TransactionID", "RRN", "Amount", "Ημερομηνία", "Τύπος"],
-        pending.map((row) => [
-          row.immediate.serviceAccountId || "",
-          row.immediate.transactionId || "",
-          row.immediate.rrn || "",
-          row.immediate.amount ?? "",
-          formatDate(row.immediate.transactionDate),
-          mobilityLabel(row.mobility)
-        ])
-      )}
-      <h3 class="screen-next">Άνοιγμα συναλλαγής στο log</h3>
-      <p class="hint">Σε μία συναλλαγή το κομμάτι συγκρίνεται με το αρχέτυπο του φορέα της. Ο OSETH και ο ΟΑΣΑ έχουν χωριστό flow και χωριστά σφάλματα.</p>
-      <div id="log-cases">${renderLogCases()}</div>
-      <section id="log-slice" class="log-slice" hidden></section>
-      <p class="hint" style="margin-top:16px;">Logs: ${logs.map((device) => device.serviceAccountId + " → " + (device.downloadStatus || device.localPath)).join(" · ") || "κανένα"}</p>
-      <pre id="pr-log" class="run-log">${lastFindings.length ? "" : "Πάτα επεξεργασία για τα logs του τύπου 02."}</pre>
-      <div id="pr-results">${lastFindings.length ? renderFindings(lastFindings) : ""}</div>
-      <div class="actions">
-        <button type="button" onclick="goToStep(3)" ${reachedIps ? "" : "disabled"}>Πίσω στα logs</button>
-        <button type="button" class="primary" id="run-process" onclick="runProcess()" ${logs.length ? "" : "disabled"}>Επεξεργασία και αποθήκευση</button>
-      </div>
-    ` : ""}
+    ${renderManualErrorForms()}
+    <div class="actions actions-back">
+      <button type="button" onclick="goToStep(4)">${t("Πίσω στη διάγνωση")}</button>
+    </div>
   `;
 }
 
+function renderManualErrorForms() {
+  const list = devices.filter((device) => {
+    const progress = progressFor(device.serviceAccountId);
+    const inScope = !findingsDeviceIds || findingsDeviceIds.has(device.serviceAccountId);
+    return inScope && progress.findingsReady && !progress.errorReported;
+  });
+  if (!list.length) {
+    return "";
+  }
+  return list.map((device) => `
+    <form class="catalog-form" onsubmit="return saveOtherError(event, '${escapeHtml(device.serviceAccountId)}')">
+      <p class="hint">${escapeHtml(device.serviceAccountId)} · ${t("Έχει πόρισμα και δεν έχει error report.")}</p>
+      <label>${t("ποιο είναι το σφάλμα")} <input name="note" required></label>
+      <button type="submit">${t("Other")}</button>
+    </form>`).join("");
+}
+
 function decisionRows(decision) {
-  return importedRows.filter((row) => row.decision === decision);
+  return importedRows.filter((row) => row.decision === decision && (!findingsDeviceIds || findingsDeviceIds.has(row.immediate?.serviceAccountId)));
 }
 
 async function runProcess() {
@@ -2513,7 +3375,7 @@ async function runProcess() {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      transactions: needsIpRows().map((row) => ({
+      transactions: needsIpRows().filter((row) => workingDevices().some((device) => sameAccount(device.serviceAccountId, row.immediate?.serviceAccountId))).map((row) => ({
         transactionId: row.immediate.transactionId,
         rrn: row.immediate.rrn,
         amount: row.immediate.amount,
@@ -2521,7 +3383,7 @@ async function runProcess() {
         serviceAccountId: row.immediate.serviceAccountId,
         mobility: row.mobility
       })),
-      logs: devices.filter((device) => device.localPath).map((device) => ({
+      logs: workingDevices().filter((device) => device.localPath).map((device) => ({
         serviceAccountId: device.serviceAccountId,
         path: device.localPath
       }))
@@ -2685,13 +3547,13 @@ function needsIpRows() {
 }
 
 function countLabel(count, singular, plural) {
-  return `${count} ${count === 1 ? singular : plural}`;
+  return `${count} ${count === 1 ? t(singular) : t(plural)}`;
 }
 
 function mobilityLabel(value) {
-  if (value === "Fixed") return "Σταθερό";
-  if (value === "Mobile") return "Κινητό";
-  return "Άγνωστο";
+  if (value === "Fixed") return t("Σταθερό");
+  if (value === "Mobile") return t("Κινητό");
+  return t("Άγνωστο");
 }
 
 function renderTable(headers, rows) {
@@ -2723,13 +3585,49 @@ function dayFromTransaction(value) {
 
 function formatDate(value) {
   if (!value) return "";
-  return new Date(value).toLocaleString("el-GR");
+  const raw = String(value);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw.slice(0, 10)) && raw.length <= 10) {
+    return formatFileDay(raw);
+  }
+  const date = new Date(raw);
+  if (Number.isNaN(date.getTime())) {
+    return formatFileDay(raw);
+  }
+  const stamp = `${String(date.getDate()).padStart(2, "0")}/${String(date.getMonth() + 1).padStart(2, "0")}/${date.getFullYear()}`;
+  if (!/[T ]\d{2}:\d{2}/.test(raw)) {
+    return stamp;
+  }
+  return `${stamp} ${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+}
+
+function paintFileSummary() {
+  if (!fileName || !importedRows.length) {
+    return;
+  }
+  summary.hidden = false;
+  const profileLabel = importProfile === "OASA" ? t("ΟΑΣΑ") : "OSETH";
+  const detail = importProfile === "OASA"
+    ? t("Το CTVM και η IP βγαίνουν από τον κωδικό τερματικού.")
+    : t("Η απόφαση YES ή NO φαίνεται στο πόρισμα.");
+  summary.innerHTML = `
+    <h2>${escapeHtml(fileName)}</h2>
+    <p>${profileLabel} · ${countLabel(importedRows.length, "γραμμή", "γραμμές")}. ${detail}</p>
+  `;
 }
 
 function setStatus(text, isError = false) {
+  setStatus.current = typeof text === "function" ? text : () => t(text);
+  setStatus.error = isError;
+  paintStatus();
+}
+
+function paintStatus() {
+  if (!setStatus.current) {
+    return;
+  }
   statusLine.hidden = false;
-  statusLine.textContent = text;
-  statusLine.classList.toggle("error", isError);
+  statusLine.textContent = setStatus.current();
+  statusLine.classList.toggle("error", Boolean(setStatus.error));
 }
 
 function setDbStatus(kind, text) {
@@ -2738,12 +3636,14 @@ function setDbStatus(kind, text) {
 }
 
 function renderDbStatus(status) {
-  if (status.connected) {
-    setDbStatus("ok", `Connected · ${status.database} @ ${status.host} · MySQL ${status.serverVersion}`);
-    dbDot.textContent = `MySQL · ${status.database}`;
+  const online = Boolean(status.connected);
+  dbDot.textContent = online ? "online" : "offline";
+  dbDot.classList.toggle("online", online);
+  dbDot.classList.toggle("offline", !online);
+  if (online) {
+    setDbStatus("ok", `${t("Σε σύνδεση")} · ${status.database} @ ${status.host} · MySQL ${status.serverVersion}`);
   } else {
-    setDbStatus("bad", status.message || "Not connected.");
-    dbDot.textContent = "MySQL offline";
+    setDbStatus("bad", t(status.message || "Offline."));
   }
 }
 
@@ -2768,5 +3668,45 @@ function escapeHtml(value) {
     .replaceAll('"', "&quot;");
 }
 
+document.querySelector(".lang-switch").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-lang]");
+  if (!button) {
+    return;
+  }
+  setLang(button.dataset.lang);
+  refreshLanguage();
+});
+
+function applyChrome() {
+  document.documentElement.lang = currentLang() === "en" ? "en" : "el";
+  document.querySelectorAll("[data-i18n]").forEach((node) => {
+    node.textContent = t(node.dataset.i18n);
+  });
+  document.querySelectorAll("[data-i18n-placeholder]").forEach((node) => {
+    node.placeholder = t(node.dataset.i18nPlaceholder);
+  });
+  document.querySelectorAll(".lang-switch button").forEach((button) => {
+    button.classList.toggle("active", button.dataset.lang === currentLang());
+  });
+}
+
+function refreshLanguage() {
+  applyChrome();
+  paintStatus();
+  paintFileSummary();
+  renderApp();
+  if (currentView !== "flow" || currentStep !== 1 || !importedRows.length) {
+    return;
+  }
+  if (importProfile === "OASA") {
+    renderOasaScreen();
+  } else if (importProfile === "DEVICE") {
+    renderDeviceScreen();
+  } else {
+    renderScreen();
+  }
+}
+
+applyChrome();
 loadStatus();
-renderPipeline();
+renderApp();

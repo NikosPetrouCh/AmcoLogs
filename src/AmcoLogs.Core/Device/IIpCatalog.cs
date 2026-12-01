@@ -25,4 +25,5 @@ public interface IIpCatalog
     DeviceIpHit? Find(string? serviceAccountId, string? mobility = null);
     IpResolveResult Resolve(IEnumerable<string> serviceAccountIds);
     IReadOnlyList<DeviceIpHit> All();
+    void RememberMobile(string serviceAccountId, string ipAddress, string? busNo);
 }

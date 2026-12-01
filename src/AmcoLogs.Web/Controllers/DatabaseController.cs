@@ -1,4 +1,6 @@
+using AmcoLogs.Core.Device;
 using AmcoLogs.Core.Persistence;
+using AmcoLogs.Web;
 using Microsoft.AspNetCore.Mvc;
 
 namespace AmcoLogs.Web.Controllers;
@@ -8,10 +10,12 @@ namespace AmcoLogs.Web.Controllers;
 public sealed class DatabaseController : ControllerBase
 {
     private readonly IAmcoLogsStore _store;
+    private readonly IIpCatalog _catalog;
 
-    public DatabaseController(IAmcoLogsStore store)
+    public DatabaseController(IAmcoLogsStore store, IIpCatalog catalog)
     {
         _store = store;
+        _catalog = catalog;
     }
 
     [HttpGet("status")]
@@ -37,7 +41,13 @@ public sealed class DatabaseController : ControllerBase
 
         try
         {
-            return Ok(await _store.ConnectAsync(settings, cancellationToken));
+            var status = await _store.ConnectAsync(settings, cancellationToken);
+            if (status.Connected)
+            {
+                await IpCatalogImporter.TryImportAsync(_store, _catalog, cancellationToken);
+            }
+
+            return Ok(status);
         }
         catch (Exception exception)
         {

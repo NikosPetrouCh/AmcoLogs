@@ -21,6 +21,13 @@ public sealed class MySqlDeskArchive
         var code03 = lines.Count(line => ResultCode(line.ResultCode) == "03");
         var yes = lines.Count(line => string.Equals(line.Decision, "YES", StringComparison.OrdinalIgnoreCase));
         var no = lines.Count(line => string.Equals(line.Decision, "NO", StringComparison.OrdinalIgnoreCase));
+        var existing = await FindStoredCaseAsync(draft, cancellationToken);
+        if (existing is not null)
+        {
+            existing.AlreadyStored = true;
+            return existing;
+        }
+
         var id = Guid.NewGuid();
         var importedAt = DateTime.UtcNow;
 
@@ -99,7 +106,7 @@ public sealed class MySqlDeskArchive
         };
     }
 
-    public async Task SaveExcelCaseAsync(string operatorName, string? network, ExcelImportResult import, CancellationToken cancellationToken = default)
+    public async Task<DeskCaseSummary?> SaveExcelCaseAsync(string operatorName, string? network, ExcelImportResult import, CancellationToken cancellationToken = default)
     {
         var lines = import.Rows
             .Where(row => row.Disposition is RowDisposition.AutomaticYes or RowDisposition.NeedsIp)
@@ -119,7 +126,7 @@ public sealed class MySqlDeskArchive
             .ToList();
         if (lines.Count == 0)
         {
-            return;
+            return null;
         }
 
         var title = ExcelBatchTitle.Parse(import.FileName);
@@ -127,7 +134,7 @@ public sealed class MySqlDeskArchive
             .Where(line => line.TransactionDate.HasValue)
             .Select(line => DateOnly.FromDateTime(line.TransactionDate!.Value))
             .ToList();
-        await SaveCaseAsync(new DeskCaseDraft
+        return await SaveCaseAsync(new DeskCaseDraft
         {
             Operator = operatorName,
             Network = network,
@@ -359,7 +366,7 @@ public sealed class MySqlDeskArchive
         await using var connection = await OpenAsync(cancellationToken);
         await using var command = new MySqlCommand(
             $"""
-            SELECT id, service_account_id, error_kind, occurred_on, created_at
+            SELECT id, service_account_id, error_kind, note, occurred_on, created_at
             FROM desk_error_entry_{scope}
             ORDER BY occurred_on DESC, created_at DESC;
             """, connection);
@@ -395,17 +402,75 @@ public sealed class MySqlDeskArchive
         await using var command = new MySqlCommand(
             $"""
             INSERT INTO desk_error_entry_{scope} (
-                id, service_account_id, error_kind, occurred_on, created_at)
+                id, service_account_id, error_kind, note, occurred_on, created_at)
             VALUES (
-                @id, @device, @kind, @occurred, @created);
+                @id, @device, @kind, @note, @occurred, @created);
             """, connection);
         command.Parameters.AddWithValue("@id", entry.Id.ToString());
         command.Parameters.AddWithValue("@device", entry.ServiceAccountId);
         command.Parameters.AddWithValue("@kind", entry.ErrorKind);
+        command.Parameters.AddWithValue("@note", (object?)NullIfEmpty(entry.Note) ?? DBNull.Value);
         command.Parameters.AddWithValue("@occurred", entry.OccurredOn.ToDateTime(TimeOnly.MinValue));
         command.Parameters.AddWithValue("@created", entry.CreatedAt);
         await command.ExecuteNonQueryAsync(cancellationToken);
         return entry;
+    }
+
+    public async Task<IReadOnlyList<DeskDeviceProgress>> ListProgressAsync(string? operatorName, string? network, CancellationToken cancellationToken = default)
+    {
+        var scope = DeskScope.TableKey(operatorName, network);
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var command = new MySqlCommand(
+            $"""
+            SELECT service_account_id, ip_matched, logs_downloaded, error_reported, findings_ready,
+                   error_kind, error_note, updated_at
+            FROM desk_device_progress_{scope}
+            ORDER BY service_account_id;
+            """, connection);
+        var results = new List<DeskDeviceProgress>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            results.Add(ReadProgress(reader, operatorName, network));
+        }
+
+        return results;
+    }
+
+    public async Task UpsertProgressAsync(DeskDeviceProgress row, CancellationToken cancellationToken = default)
+    {
+        var scope = DeskScope.TableKey(row.Operator, row.Network);
+        row.ServiceAccountId = row.ServiceAccountId.Trim();
+        if (row.ServiceAccountId.Length == 0)
+        {
+            throw new InvalidOperationException("Χρειάζεται CTVM.");
+        }
+
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var command = new MySqlCommand(
+            $"""
+            INSERT INTO desk_device_progress_{scope} (
+                service_account_id, ip_matched, logs_downloaded, error_reported, findings_ready,
+                error_kind, error_note, updated_at)
+            VALUES (@id, @ip, @logs, @error, @findings, @kind, @note, @updated)
+            ON DUPLICATE KEY UPDATE
+                ip_matched = GREATEST(ip_matched, VALUES(ip_matched)),
+                logs_downloaded = GREATEST(logs_downloaded, VALUES(logs_downloaded)),
+                error_reported = GREATEST(error_reported, VALUES(error_reported)),
+                findings_ready = GREATEST(findings_ready, VALUES(findings_ready)),
+                error_kind = COALESCE(VALUES(error_kind), error_kind),
+                error_note = COALESCE(VALUES(error_note), error_note),
+                updated_at = VALUES(updated_at);
+            """, connection);
+        command.Parameters.AddWithValue("@id", row.ServiceAccountId);
+        command.Parameters.AddWithValue("@ip", row.IpMatched ? 1 : 0);
+        command.Parameters.AddWithValue("@logs", row.LogsDownloaded ? 1 : 0);
+        command.Parameters.AddWithValue("@error", row.ErrorReported ? 1 : 0);
+        command.Parameters.AddWithValue("@findings", row.FindingsReady ? 1 : 0);
+        command.Parameters.AddWithValue("@kind", (object?)NullIfEmpty(row.ErrorKind) ?? DBNull.Value);
+        command.Parameters.AddWithValue("@note", (object?)NullIfEmpty(row.ErrorNote) ?? DBNull.Value);
+        command.Parameters.AddWithValue("@updated", DateTime.UtcNow);
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     private async Task<MySqlConnection> OpenAsync(CancellationToken cancellationToken)
@@ -433,6 +498,60 @@ public sealed class MySqlDeskArchive
         await DeskTables.ApplyAsync(connection, cancellationToken);
 
         return connection;
+    }
+
+    private async Task<DeskCaseSummary?> FindStoredCaseAsync(DeskCaseDraft draft, CancellationToken cancellationToken)
+    {
+        var scope = DeskScope.TableKey(draft.Operator, draft.Network);
+        var device = string.Equals(draft.Origin, "device", StringComparison.OrdinalIgnoreCase);
+        if (!device && string.IsNullOrWhiteSpace(draft.FileName))
+        {
+            return null;
+        }
+
+        var serviceAccountId = draft.ServiceAccountId ?? draft.Lines.FirstOrDefault()?.ServiceAccountId;
+        if (device && string.IsNullOrWhiteSpace(serviceAccountId))
+        {
+            return null;
+        }
+
+        await using var connection = await OpenAsync(cancellationToken);
+        var sql = device
+            ? $"""
+            SELECT c.id, c.origin, c.file_name, c.file_date, c.imported_at, c.service_account_id, c.fault_type,
+                   c.code_02_count, c.code_03_count, c.yes_count, c.no_count, c.logs_downloaded, c.investigation_status, c.conclusion
+            FROM desk_case_{scope} c
+            INNER JOIN desk_case_line_{scope} l ON l.case_id = c.id
+            WHERE l.service_account_id = @id
+              AND (
+                    (@fileDate IS NULL AND c.file_date IS NULL AND l.transaction_date IS NULL)
+                    OR c.file_date = @fileDate
+                    OR DATE(l.transaction_date) = @fileDate
+                  )
+            ORDER BY c.imported_at DESC
+            LIMIT 1;
+            """
+            : $"""
+            SELECT id, origin, file_name, file_date, imported_at, service_account_id, fault_type,
+                   code_02_count, code_03_count, yes_count, no_count, logs_downloaded, investigation_status, conclusion
+            FROM desk_case_{scope}
+            WHERE origin = 'excel' AND file_name = @fileName
+            ORDER BY imported_at DESC
+            LIMIT 1;
+            """;
+        await using var command = new MySqlCommand(sql, connection);
+        if (device)
+        {
+            command.Parameters.AddWithValue("@id", serviceAccountId);
+            command.Parameters.AddWithValue("@fileDate", draft.FileDate.HasValue ? draft.FileDate.Value.ToDateTime(TimeOnly.MinValue) : DBNull.Value);
+        }
+        else
+        {
+            command.Parameters.AddWithValue("@fileName", draft.FileName);
+        }
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken) ? ReadCase(reader) : null;
     }
 
     private static DeskCaseSummary ReadCase(MySqlDataReader reader)
@@ -492,12 +611,28 @@ public sealed class MySqlDeskArchive
             Id = Guid.Parse(reader.GetString("id")),
             ServiceAccountId = reader.GetString("service_account_id"),
             ErrorKind = reader.GetString("error_kind"),
+            Note = reader.IsDBNull(reader.GetOrdinal("note")) ? null : reader.GetString("note"),
             OccurredOn = DateOnly.FromDateTime(occurred),
             CreatedAt = reader.GetDateTime("created_at"),
             Operator = operatorName ?? "OSETH",
             Network = network
         };
     }
+
+    private static DeskDeviceProgress ReadProgress(MySqlDataReader reader, string? operatorName, string? network) =>
+        new()
+        {
+            ServiceAccountId = reader.GetString("service_account_id"),
+            IpMatched = reader.GetInt32("ip_matched") != 0,
+            LogsDownloaded = reader.GetInt32("logs_downloaded") != 0,
+            ErrorReported = reader.GetInt32("error_reported") != 0,
+            FindingsReady = reader.GetInt32("findings_ready") != 0,
+            ErrorKind = reader.IsDBNull(reader.GetOrdinal("error_kind")) ? null : reader.GetString("error_kind"),
+            ErrorNote = reader.IsDBNull(reader.GetOrdinal("error_note")) ? null : reader.GetString("error_note"),
+            UpdatedAt = reader.GetDateTime("updated_at"),
+            Operator = operatorName ?? "OSETH",
+            Network = network
+        };
 
     private static string? ResultCode(string? raw)
     {

@@ -59,8 +59,24 @@ public sealed class ImportsController : ControllerBase
                 {
                     try
                     {
-                        await _desk.SaveExcelCaseAsync("OSETH", null, screened, cancellationToken);
-                        persistMessage = "Γράφτηκε και στο General OSETH.";
+                        var stored = await _desk.SaveExcelCaseAsync("OSETH", null, screened, cancellationToken);
+                        persistMessage = stored?.AlreadyStored == true
+                            ? "Αυτό το Excel υπάρχει ήδη στο General OSETH."
+                            : "Γράφτηκε και στο General OSETH.";
+                    }
+                    catch (InvalidOperationException exception)
+                    {
+                        persistMessage = exception.Message;
+                    }
+                }
+                else if (saved is not null && screened.Profile == ExcelImportResult.OasaProfile)
+                {
+                    try
+                    {
+                        var stored = await _desk.SaveExcelCaseAsync("OASA", "METRO", screened, cancellationToken);
+                        persistMessage = stored?.AlreadyStored == true
+                            ? "Αυτό το Excel υπάρχει ήδη στο General ΟΑΣΑ METRO."
+                            : "Γράφτηκε και στο General ΟΑΣΑ METRO.";
                     }
                     catch (InvalidOperationException exception)
                     {

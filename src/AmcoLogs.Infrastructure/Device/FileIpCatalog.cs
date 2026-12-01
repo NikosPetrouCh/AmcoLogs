@@ -8,6 +8,7 @@ public sealed class FileIpCatalog : IIpCatalog
 {
     private readonly Dictionary<string, List<DeviceIpHit>> _byDigits = new(StringComparer.Ordinal);
     private readonly object _gate = new();
+    private readonly string _mobilePath;
 
     public FileIpCatalog(string? dataDirectory = null)
     {
@@ -18,12 +19,15 @@ public sealed class FileIpCatalog : IIpCatalog
         }
 
         roots.Add(Path.Combine(AppContext.BaseDirectory, "data"));
+        _mobilePath = Path.Combine(roots[0], "Ips_Mobile.json");
 
         foreach (var root in roots)
         {
             LoadFile(Path.Combine(root, "Ips_TVM360.json"), "Fixed", "Ips_TVM360");
             LoadFile(Path.Combine(root, "Ips_Mobile.json"), "Mobile", "Ips_Mobile");
-            LoadOasa(Path.Combine(root, "Ips_Oasa.json"));
+            LoadOasa(Path.Combine(root, "Ips_Oasa.json"), "Ips_Oasa");
+            LoadOasa(Path.Combine(root, "Ips_Oasa_Metro.json"), "Ips_Oasa_Metro");
+            LoadOasa(Path.Combine(root, "Ips_Oasa_Tram.json"), "Ips_Oasa_Tram");
             if (_byDigits.Count > 0)
             {
                 break;
@@ -100,7 +104,81 @@ public sealed class FileIpCatalog : IIpCatalog
         }
     }
 
-    private void LoadOasa(string path)
+    public void RememberMobile(string serviceAccountId, string ipAddress, string? busNo)
+    {
+        var ctvm = serviceAccountId.Trim();
+        var ip = ipAddress.Trim();
+        var bus = string.IsNullOrWhiteSpace(busNo) ? null : busNo.Trim();
+        var digits = DeviceCode.Digits(ctvm);
+        if (digits.Length == 0 || ip.Length == 0)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            if (!_byDigits.TryGetValue(digits, out var list))
+            {
+                list = [];
+                _byDigits[digits] = list;
+            }
+
+            list.RemoveAll(item => string.Equals(item.Source, "Ips_Mobile", StringComparison.OrdinalIgnoreCase));
+            list.Add(new DeviceIpHit
+            {
+                ServiceAccountId = ctvm,
+                IpAddress = ip,
+                BusNo = bus,
+                Mobility = "Mobile",
+                Source = "Ips_Mobile"
+            });
+            WriteMobile(ctvm, ip, bus);
+        }
+    }
+
+    private void WriteMobile(string ctvm, string ip, string? bus)
+    {
+        var text = File.Exists(_mobilePath)
+            ? Regex.Replace(File.ReadAllText(_mobilePath), @"\}\s*\{", "},{")
+            : "[]";
+        var rows = JsonSerializer.Deserialize<List<MobileIpRow>>(text, MobileJson) ?? [];
+
+        var row = rows.FirstOrDefault(item =>
+            string.Equals(item.Ctvm, ctvm, StringComparison.OrdinalIgnoreCase));
+        if (row is null)
+        {
+            rows.Add(new MobileIpRow { Vehicle = bus, Ctvm = ctvm, Ip = ip });
+        }
+        else
+        {
+            row.Ip = ip;
+            if (!string.IsNullOrWhiteSpace(bus))
+            {
+                row.Vehicle = bus;
+            }
+        }
+
+        Directory.CreateDirectory(Path.GetDirectoryName(_mobilePath)!);
+        var temporary = _mobilePath + ".tmp";
+        File.WriteAllText(temporary, JsonSerializer.Serialize(rows, MobileJson));
+        File.Move(temporary, _mobilePath, overwrite: true);
+    }
+
+    private static readonly JsonSerializerOptions MobileJson = new()
+    {
+        PropertyNameCaseInsensitive = true,
+        WriteIndented = true,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+    };
+
+    private sealed class MobileIpRow
+    {
+        public string? Vehicle { get; set; }
+        public string? Ctvm { get; set; }
+        public string? Ip { get; set; }
+    }
+
+    private void LoadOasa(string path, string source)
     {
         if (!File.Exists(path))
         {
@@ -115,20 +193,20 @@ public sealed class FileIpCatalog : IIpCatalog
             {
                 foreach (var item in document.RootElement.EnumerateArray())
                 {
-                    AddOasa(item);
+                    AddOasa(item, source);
                 }
             }
             else if (document.RootElement.ValueKind == JsonValueKind.Object)
             {
-                AddOasa(document.RootElement);
+                AddOasa(document.RootElement, source);
             }
         }
     }
 
-    private void AddOasa(JsonElement item)
+    private void AddOasa(JsonElement item, string source)
     {
-        var ctvm = ReadValue(item, "ctvm", "CTVM", "serviceAccountId", "serviceAccount");
-        var ip = ReadValue(item, "ip", "IP", "ipAddress");
+        var ctvm = ReadValue(item, "ctvm", "CTVM", "ctvmNumber", "serviceAccountId", "serviceAccount");
+        var ip = ReadValue(item, "ip", "IP", "ipAddress", "routerIp");
         var terminal = ReadValue(item, "terminal", "oasa", "oasaTerminal", "code");
         var station = ReadValue(item, "station", "stationName", "name", "stop");
         if (string.IsNullOrWhiteSpace(ctvm) || string.IsNullOrWhiteSpace(ip))
@@ -137,7 +215,7 @@ public sealed class FileIpCatalog : IIpCatalog
         }
 
         var mobility = DeviceCode.Classify(ctvm).ToString();
-        Add(ctvm, ip, null, mobility, "Ips_Oasa", station, terminal);
+        Add(ctvm, ip, null, mobility, source, station, terminal);
     }
 
     private static string? ReadValue(JsonElement element, params string[] names)

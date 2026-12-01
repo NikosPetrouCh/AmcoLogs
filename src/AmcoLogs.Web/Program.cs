@@ -7,6 +7,7 @@ using AmcoLogs.Infrastructure.Device;
 using AmcoLogs.Infrastructure.Excel;
 using AmcoLogs.Infrastructure.Logs;
 using AmcoLogs.Infrastructure.Persistence;
+using AmcoLogs.Web;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Configuration.AddJsonFile("appsettings.Local.json", optional: true, reloadOnChange: true);
@@ -21,6 +22,7 @@ builder.Services.AddSingleton<IAmcoLogsStore, MySqlAmcoLogsStore>();
 builder.Services.AddSingleton<MySqlDeskArchive>();
 builder.Services.AddSingleton<IIpCatalog>(_ =>
     new FileIpCatalog(Path.Combine(builder.Environment.ContentRootPath, "data")));
+builder.Services.AddHostedService<IpCatalogImportHost>();
 builder.Services.AddSingleton<IOasaTerminalCatalog>(_ =>
     new FileOasaTerminalCatalog(Path.Combine(builder.Environment.ContentRootPath, "data")));
 builder.Services.AddSingleton<ManualIpCache>();

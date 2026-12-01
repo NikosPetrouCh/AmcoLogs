@@ -1,0 +1,21 @@
+# Κατηγορίες σφάλματος OSETH.
+# Κάθε κατηγορία ξεκινά με: κωδικός | Ετικέτα
+# Οι επόμενες γραμμές είναι βήματα του archetype. Αν αυτά λείπουν από το log, η κατηγορία μετράει.
+# Οι γραμμές με # αγνοούνται.
+
+printer | Εκτυπωτής
+Select the reel
+Dispense Paper card started
+Preparing a paper dispencer
+
+card_reader | Αναγνώστης κάρτας
+Write StoredJourneys product on Smart Card
+paperticket/rfid/card/write
+
+network | Δίκτυο
+Mellon DebitStart
+Mellon received debit results
+
+power | Ρεύμα
+Reset is called from UI
+Resetting TicketSaleOrchestrator

@@ -1,4 +1,13 @@
 ﻿# Αρχέτυπο flow ΟΑΣΑ.
-# Μία γραμμή ανά βήμα, με τη σειρά. Ως 20 γραμμές.
-# Μπορείς να επικολλήσεις ολόκληρη γραμμή log. Η ώρα και οι αριθμοί δεν χρειάζεται να ταιριάζουν.
-# Οι γραμμές που αρχίζουν με # αγνοούνται.
+# Μία γραμμή ανά βήμα, με τη σειρά.
+# Οι γραμμές που αρχίζουν με # ή >> αγνοούνται.
+# Dummy μέχρι να μπει το πραγματικό flow.
+
+Selecting product
+Payment requested
+Mellon DebitStart - Starting cashless debit
+Mellon received debit results
+Payment amount completed
+Dispense requested
+Write StoredJourneys product on Smart Card
+Dispense completed

@@ -5,7 +5,7 @@ namespace AmcoLogs.Infrastructure.Logs;
 
 public sealed class TransactionFlowReader : ITransactionFlowReader
 {
-    private const int MaxLines = 20;
+    private const int MaxLines = 80;
     private readonly string _folder;
 
     public TransactionFlowReader(string folder)
@@ -21,22 +21,27 @@ public sealed class TransactionFlowReader : ITransactionFlowReader
             .Where(line => !string.IsNullOrWhiteSpace(line))
             .ToArray();
         var steps = LoadLines(Path.Combine(root, "archetype.txt"));
-        var samples = LoadErrorSamples(lines, Path.Combine(root, "errors"));
         var matched = CountMatched(steps, lines, out var deviations);
+        var samples = MatchReport(
+            LoadErrorReport(Path.Combine(root, $"error_report_{scope.Key}.txt")),
+            deviations);
+        var kind = deviations.Count == 0 ? null : BestKind(samples);
         return new FlowReading
         {
             HasArchetype = steps.Count > 0,
             StepCount = steps.Count,
             MatchedSteps = matched,
-            ErrorKind = BestKind(samples),
+            ErrorKind = kind,
             FlowMessage = FlowMessage(scope, steps, lines, deviations),
-            ErrorMessage = ErrorMessage(scope, samples),
+            ErrorMessage = ErrorMessage(scope, samples, deviations, kind),
             Deviations = deviations,
             Readings = samples
         };
     }
 
     private readonly record struct FlowScope(string Key, string Label);
+
+    private sealed record ErrorCategory(string Label, IReadOnlyList<string> Samples);
 
     private static FlowScope ScopeOf(string? profile) =>
         string.Equals(profile, "OASA", StringComparison.OrdinalIgnoreCase)
@@ -81,48 +86,98 @@ public sealed class TransactionFlowReader : ITransactionFlowReader
         return matched;
     }
 
-    private static string? BestKind(IReadOnlyList<ErrorSampleReading> samples)
-    {
-        var best = samples
+    private static string? BestKind(IReadOnlyList<ErrorSampleReading> samples) =>
+        samples
             .Where(sample => sample.MatchedCount > 0)
             .OrderByDescending(sample => sample.MatchedCount)
-            .ThenBy(sample => sample.ErrorKind, StringComparer.OrdinalIgnoreCase)
-            .FirstOrDefault();
-        return best?.ErrorKind;
-    }
+            .FirstOrDefault()
+            ?.ErrorKind;
 
-    private static List<ErrorSampleReading> LoadErrorSamples(IReadOnlyList<string> lines, string folder)
+    private static List<ErrorSampleReading> MatchReport(
+        IReadOnlyList<ErrorCategory> categories,
+        IReadOnlyList<FlowDeviation> deviations)
     {
-        if (!Directory.Exists(folder))
-        {
-            return [];
-        }
-
         var readings = new List<ErrorSampleReading>();
-        foreach (var file in Directory.EnumerateFiles(folder, "*.txt").OrderBy(path => path, StringComparer.OrdinalIgnoreCase))
+        foreach (var category in categories)
         {
-            var kind = Path.GetFileNameWithoutExtension(file);
-            if (string.IsNullOrWhiteSpace(kind) || kind.StartsWith('_') || kind.StartsWith('.'))
-            {
-                continue;
-            }
-
-            var samples = LoadLines(file);
-            if (samples.Count == 0)
-            {
-                continue;
-            }
-
-            var matched = samples.Count(sample => lines.Any(line => FlowText.Matches(sample, line)));
+            var matched = deviations.Count(deviation =>
+                category.Samples.Any(sample => FlowText.Matches(sample, deviation.Expected)));
             readings.Add(new ErrorSampleReading
             {
-                ErrorKind = kind,
-                SampleCount = samples.Count,
+                ErrorKind = category.Label,
+                SampleCount = category.Samples.Count,
                 MatchedCount = matched
             });
         }
 
         return readings;
+    }
+
+    private static IReadOnlyList<ErrorCategory> LoadErrorReport(string path)
+    {
+        if (!File.Exists(path))
+        {
+            return [];
+        }
+
+        var categories = new List<ErrorCategory>();
+        string? label = null;
+        var samples = new List<string>();
+        foreach (var raw in File.ReadLines(path))
+        {
+            var line = raw.Trim();
+            if (line.Length == 0 || line.StartsWith('#') || line.StartsWith("//") || line.StartsWith(">>"))
+            {
+                continue;
+            }
+
+            if (TryCategoryHeader(line, out var nextLabel))
+            {
+                Commit();
+                label = nextLabel;
+                samples = [];
+                continue;
+            }
+
+            if (label is null || samples.Count >= MaxLines)
+            {
+                continue;
+            }
+
+            samples.Add(line);
+        }
+
+        Commit();
+        return categories;
+
+        void Commit()
+        {
+            if (label is null || samples.Count == 0)
+            {
+                return;
+            }
+
+            categories.Add(new ErrorCategory(label, samples.ToArray()));
+        }
+    }
+
+    private static bool TryCategoryHeader(string line, out string label)
+    {
+        label = "";
+        var pipe = line.IndexOf('|');
+        if (pipe <= 0 || line.IndexOf('|', pipe + 1) >= 0)
+        {
+            return false;
+        }
+
+        var code = line[..pipe].Trim();
+        label = line[(pipe + 1)..].Trim();
+        if (code.Length == 0 || label.Length == 0)
+        {
+            return false;
+        }
+
+        return code.All(ch => char.IsLetterOrDigit(ch) || ch is '_' or '-');
     }
 
     private static string FlowMessage(
@@ -133,7 +188,7 @@ public sealed class TransactionFlowReader : ITransactionFlowReader
     {
         if (steps.Count == 0)
         {
-            return $"Το αρχέτυπο flow του {scope.Label} είναι άδειο. Γράψε ως 20 γραμμές, με τη σειρά, στο data/flow/{scope.Key}/archetype.txt.";
+            return $"Το αρχέτυπο flow του {scope.Label} είναι άδειο. Γράψε τα βήματα, με τη σειρά, στο data/flow/{scope.Key}/archetype.txt.";
         }
 
         if (lines.Count == 0)
@@ -147,24 +202,29 @@ public sealed class TransactionFlowReader : ITransactionFlowReader
             : $"Η συναλλαγή αποκλίνει από το {scope.Label}: βρέθηκαν {matched} από {steps.Count} βήματα.";
     }
 
-    private static string ErrorMessage(FlowScope scope, IReadOnlyList<ErrorSampleReading> samples)
+    private static string ErrorMessage(
+        FlowScope scope,
+        IReadOnlyList<ErrorSampleReading> samples,
+        IReadOnlyList<FlowDeviation> deviations,
+        string? kind)
     {
         if (samples.Count == 0)
         {
-            return $"Δεν έχουν μπει ακόμη τα logs σφάλματος του {scope.Label}. Βάλε ως 20 γραμμές σε ένα αρχείο μέσα στο data/flow/{scope.Key}/errors.";
+            return $"Δεν έχει μπει το error report του {scope.Label}. Βάλε κατηγορίες στο data/flow/{scope.Key}/error_report_{scope.Key}.txt.";
         }
 
-        var best = samples
-            .Where(sample => sample.MatchedCount > 0)
-            .OrderByDescending(sample => sample.MatchedCount)
-            .ThenBy(sample => sample.ErrorKind, StringComparer.OrdinalIgnoreCase)
-            .FirstOrDefault();
-        if (best is null)
+        if (deviations.Count == 0)
         {
-            return "Κανένα από τα δείγματα σφάλματος δεν εμφανίζεται σε αυτή τη συναλλαγή.";
+            return $"Δεν λείπει βήμα του αρχέτυπου {scope.Label}.";
         }
 
-        return $"Προκύπτει {best.ErrorKind}: ταίριαξαν {best.MatchedCount} από {best.SampleCount} δείγματα.";
+        if (kind is null)
+        {
+            return $"Η συναλλαγή αποκλίνει από το αρχέτυπο {scope.Label} και δεν αντιστοιχεί σε κατηγορία σφάλματος.";
+        }
+
+        var best = samples.First(sample => sample.ErrorKind == kind && sample.MatchedCount > 0);
+        return $"Προκύπτει {kind}: {best.MatchedCount} βήματα που λείπουν ανήκουν σε αυτή την κατηγορία.";
     }
 
     private static IReadOnlyList<string> LoadLines(string path)
@@ -176,7 +236,7 @@ public sealed class TransactionFlowReader : ITransactionFlowReader
 
         return File.ReadLines(path)
             .Select(line => line.Trim())
-            .Where(line => line.Length > 0 && !line.StartsWith('#') && !line.StartsWith("//"))
+            .Where(line => line.Length > 0 && !line.StartsWith('#') && !line.StartsWith("//") && !line.StartsWith(">>"))
             .Take(MaxLines)
             .ToArray();
     }

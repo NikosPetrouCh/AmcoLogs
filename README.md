@@ -77,7 +77,7 @@ OSETH, στήλες: `ServiceAccountID`, `RRN`, `Amount`, `EticketTransactionRes
 - `src/AmcoLogs.Web/data/flow/oseth/archetype.txt`
 - `src/AmcoLogs.Web/data/flow/oasa/archetype.txt`
 
-Ως 20 γραμμές, με τη σειρά. Τα δείγματα σφάλματος μπαίνουν σε `errors/<τύπος>.txt`, ως 20 γραμμές. Το όνομα του αρχείου είναι ο τύπος. Οι γραμμές με `#` αγνοούνται.
+Τα βήματα μπαίνουν με τη σειρά. Αν από το log λείπουν βήματα του αρχέτυπου, η κατηγορία βγαίνει από `error_report_oseth.txt` ή `error_report_oasa.txt`. Κάθε κατηγορία ξεκινά με `κωδικός | Ετικέτα` και από κάτω τα βήματα που, όταν λείπουν, την δείχνουν. Οι γραμμές με `#` αγνοούνται.
 
 ## Βάση
 

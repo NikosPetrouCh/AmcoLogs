@@ -49,6 +49,7 @@ public sealed class DeskCaseSummary
     public bool LogsDownloaded { get; init; }
     public string InvestigationStatus { get; init; } = "open";
     public string? Conclusion { get; init; }
+    public bool AlreadyStored { get; set; }
 }
 
 public sealed class DeskCaseLine
@@ -145,8 +146,24 @@ public sealed class DeskErrorEntry
     public Guid Id { get; set; }
     public string ServiceAccountId { get; set; } = "";
     public string ErrorKind { get; set; } = "";
+    public string? Note { get; set; }
     public DateOnly OccurredOn { get; set; }
     public DateTime CreatedAt { get; set; }
     public string Operator { get; set; } = "OSETH";
     public string? Network { get; set; }
+}
+
+public sealed class DeskDeviceProgress
+{
+    public string ServiceAccountId { get; set; } = "";
+    public bool IpMatched { get; set; }
+    public bool LogsDownloaded { get; set; }
+    public bool ErrorReported { get; set; }
+    public bool FindingsReady { get; set; }
+    public string? ErrorKind { get; set; }
+    public string? ErrorNote { get; set; }
+    public DateTime UpdatedAt { get; set; }
+    public string Operator { get; set; } = "OSETH";
+    public string? Network { get; set; }
+    public bool Complete => IpMatched && LogsDownloaded && ErrorReported && FindingsReady;
 }

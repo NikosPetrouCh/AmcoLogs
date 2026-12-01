@@ -83,6 +83,7 @@ public static class DeskTables
                     id CHAR(36) NOT NULL PRIMARY KEY,
                     service_account_id VARCHAR(64) NOT NULL,
                     error_kind VARCHAR(32) NOT NULL,
+                    note VARCHAR(255) NULL,
                     occurred_on DATE NOT NULL,
                     created_at DATETIME(6) NOT NULL,
                     KEY idx_error_device_{scope} (service_account_id),
@@ -95,6 +96,19 @@ public static class DeskTables
                     code VARCHAR(32) NOT NULL PRIMARY KEY,
                     label VARCHAR(128) NOT NULL,
                     sort_order INT NOT NULL
+                )
+                """;
+
+            yield return $"""
+                CREATE TABLE IF NOT EXISTS desk_device_progress_{scope} (
+                    service_account_id VARCHAR(64) NOT NULL PRIMARY KEY,
+                    ip_matched TINYINT NOT NULL DEFAULT 0,
+                    logs_downloaded TINYINT NOT NULL DEFAULT 0,
+                    error_reported TINYINT NOT NULL DEFAULT 0,
+                    findings_ready TINYINT NOT NULL DEFAULT 0,
+                    error_kind VARCHAR(128) NULL,
+                    error_note VARCHAR(255) NULL,
+                    updated_at DATETIME(6) NOT NULL
                 )
                 """;
         }
@@ -135,6 +149,7 @@ public static class DeskTables
             yield return $"ALTER TABLE desk_case_line_{scope} ADD COLUMN station_name VARCHAR(128) NULL";
             yield return $"ALTER TABLE desk_ip_{scope} ADD COLUMN terminal_code VARCHAR(64) NULL";
             yield return $"ALTER TABLE desk_ip_{scope} ADD COLUMN station_name VARCHAR(128) NULL";
+            yield return $"ALTER TABLE desk_error_entry_{scope} ADD COLUMN note VARCHAR(255) NULL";
         }
     }
 }

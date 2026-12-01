@@ -123,6 +123,11 @@ public sealed class DevicesController : ControllerBase
 
         _manual.Upsert(mapping);
         var persisted = await TryPersistAsync(mapping, cancellationToken);
+        if (persisted && DeviceCode.Classify(id) == DeviceMobility.Mobile)
+        {
+            _catalog.RememberMobile(id, mapping.IpAddress, mapping.BusNo);
+        }
+
         return Ok(new
         {
             ok = true,

@@ -1,3 +1,4 @@
+using AmcoLogs.Core.Device;
 using AmcoLogs.Core.Persistence;
 using AmcoLogs.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Mvc;
@@ -9,10 +10,12 @@ namespace AmcoLogs.Web.Controllers;
 public sealed class DeskController : ControllerBase
 {
     private readonly MySqlDeskArchive _archive;
+    private readonly IIpCatalog _catalog;
 
-    public DeskController(MySqlDeskArchive archive)
+    public DeskController(MySqlDeskArchive archive, IIpCatalog catalog)
     {
         _archive = archive;
+        _catalog = catalog;
     }
 
     [HttpGet("cases")]
@@ -57,6 +60,24 @@ public sealed class DeskController : ControllerBase
             }
 
             await _archive.UpsertIpAsync(row, cancellationToken);
+            if (string.Equals(row.Operator, "OSETH", StringComparison.OrdinalIgnoreCase)
+                && DeviceCode.Classify(row.ServiceAccountId) == DeviceMobility.Mobile)
+            {
+                _catalog.RememberMobile(row.ServiceAccountId, row.IpAddress, row.BusNo);
+            }
+
+            return new { ok = true };
+        });
+
+    [HttpGet("progress")]
+    public Task<IActionResult> Progress([FromQuery] string? @operator, [FromQuery] string? network, CancellationToken cancellationToken) =>
+        Run(() => _archive.ListProgressAsync(@operator, network, cancellationToken));
+
+    [HttpPut("progress")]
+    public Task<IActionResult> SaveProgress([FromBody] DeskDeviceProgress row, CancellationToken cancellationToken) =>
+        Run(async () =>
+        {
+            await _archive.UpsertProgressAsync(row, cancellationToken);
             return new { ok = true };
         });
 
