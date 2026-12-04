@@ -22,6 +22,8 @@ public sealed class RemoteLogDownloader : ILogDownloadJob
     private readonly List<LogDownloadResult> _results = [];
     private bool _running;
     private string _phase = "Idle";
+    private string? _activeId;
+    private int _activePercent;
 
     public RemoteLogDownloader(DeviceAccessSettings settings)
     {
@@ -36,6 +38,8 @@ public sealed class RemoteLogDownloader : ILogDownloadJob
             {
                 Running = _running,
                 Phase = _phase,
+                ActiveServiceAccountId = _activeId,
+                ActivePercent = _activePercent,
                 Log = _log.ToArray(),
                 Results = _results.ToArray()
             };
@@ -75,6 +79,7 @@ public sealed class RemoteLogDownloader : ILogDownloadJob
             Log($"Τα αρχεία μπαίνουν στο {root}\\<κωδικός συσκευής>.");
             foreach (var device in devices)
             {
+                BeginDevice(device.ServiceAccountId);
                 SetPhase($"{device.ServiceAccountId} {device.IpAddress}");
                 var result = DownloadOne(device);
                 lock (_gate)
@@ -96,6 +101,8 @@ public sealed class RemoteLogDownloader : ILogDownloadJob
             lock (_gate)
             {
                 _running = false;
+                _activeId = null;
+                _activePercent = 0;
             }
         }
     }
@@ -158,14 +165,21 @@ public sealed class RemoteLogDownloader : ILogDownloadJob
                 var remoteName = logName;
                 if (mobile)
                 {
-                    RunSudo(device.IpAddress, port, user, remoteDir, $"zip {zipName} {logName}", 300_000);
+                    using (StartCreep(8, 18))
+                    {
+                        RunSudo(device.IpAddress, port, user, remoteDir, $"zip {zipName} {logName}", 300_000);
+                    }
+
                     remoteName = zipName;
+                    SetActivePercent(18);
                 }
 
                 var remoteFile = $"{remoteDir}/{remoteName}";
                 var localFile = Path.Combine(destDir, remoteName);
                 Log($"scp -P {port} {user}@{device.IpAddress}:{remoteFile} \"{destDir}\"");
+                SetActivePercent(20);
                 DownloadFile(device.IpAddress, port, user, remoteFile, destDir, remoteName, 180_000);
+                SetActivePercent(94);
                 var saved = new FileInfo(localFile);
                 if (!saved.Exists || saved.Length == 0)
                 {
@@ -251,6 +265,7 @@ public sealed class RemoteLogDownloader : ILogDownloadJob
                     : $" Το grep δεν βρήκε γραμμές. Το αποτέλεσμα είναι το {grepPath}. Τα nlog έμειναν στον ίδιο φάκελο.";
             }
 
+            SetActivePercent(100);
             return new LogDownloadResult
             {
                 ServiceAccountId = device.ServiceAccountId,
@@ -287,7 +302,13 @@ public sealed class RemoteLogDownloader : ILogDownloadJob
         Log($"{device.ServiceAccountId}: {unit}, αρχείο στο home.");
         try
         {
-            var home = RunUser(device.IpAddress, port, user, command, 180_000).Trim();
+            string home;
+            using (StartCreep(10, 28))
+            {
+                home = RunUser(device.IpAddress, port, user, command, 180_000).Trim();
+            }
+
+            SetActivePercent(30);
             var homeLine = home.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).LastOrDefault() ?? "";
             if (string.IsNullOrWhiteSpace(homeLine) || homeLine.Contains(' '))
             {
@@ -323,6 +344,7 @@ public sealed class RemoteLogDownloader : ILogDownloadJob
                     : $" Το grep δεν βρήκε γραμμές. Το αποτέλεσμα είναι το {grepPath}.";
             }
 
+            SetActivePercent(100);
             return new LogDownloadResult
             {
                 ServiceAccountId = device.ServiceAccountId,
@@ -449,9 +471,12 @@ public sealed class RemoteLogDownloader : ILogDownloadJob
     {
         var localFile = Path.Combine(destDir, remoteName);
         TryDelete(localFile);
+        var remoteSize = TryRemoteSize(ip, port, user, remoteFile);
+        SetActivePercent(20);
         var scp = Path.Combine(OpenSshDirectory, "scp.exe");
         if (File.Exists(scp))
         {
+            using var watch = WatchLocalFile(localFile, remoteSize);
             try
             {
                 RunOpenSsh(
@@ -462,6 +487,7 @@ public sealed class RemoteLogDownloader : ILogDownloadJob
                 var saved = new FileInfo(localFile);
                 if (saved.Exists && saved.Length > 0)
                 {
+                    SetActivePercent(92);
                     return;
                 }
 
@@ -475,6 +501,7 @@ public sealed class RemoteLogDownloader : ILogDownloadJob
         }
 
         DownloadWithSftp(ip, port, user, remoteFile, localFile, timeoutMs);
+        SetActivePercent(92);
         var created = new FileInfo(localFile);
         if (!created.Exists || created.Length == 0)
         {
@@ -490,8 +517,28 @@ public sealed class RemoteLogDownloader : ILogDownloadJob
         client.Connect();
         try
         {
+            ulong size = 0;
+            try
+            {
+                size = (ulong)client.GetAttributes(remoteFile).Size;
+            }
+            catch (Exception)
+            {
+                size = 0;
+            }
+
             using var stream = File.Create(localFile);
-            client.DownloadFile(remoteFile, stream);
+            client.DownloadFile(remoteFile, stream, downloaded =>
+            {
+                if (size > 0)
+                {
+                    SetActivePercent(20 + (int)Math.Min(70, downloaded * 70 / size));
+                }
+                else
+                {
+                    Nudge(88);
+                }
+            });
         }
         finally
         {
@@ -818,6 +865,106 @@ public sealed class RemoteLogDownloader : ILogDownloadJob
             {
                 _log.RemoveAt(0);
             }
+        }
+    }
+
+    private void BeginDevice(string serviceAccountId)
+    {
+        lock (_gate)
+        {
+            _activeId = serviceAccountId;
+            _activePercent = 4;
+        }
+    }
+
+    private void SetActivePercent(int percent)
+    {
+        var next = Math.Clamp(percent, 0, 100);
+        lock (_gate)
+        {
+            if (next > _activePercent)
+            {
+                _activePercent = next;
+            }
+        }
+    }
+
+    private void Nudge(int cap)
+    {
+        lock (_gate)
+        {
+            if (_activePercent < cap)
+            {
+                _activePercent++;
+            }
+        }
+    }
+
+    private Timer StartCreep(int floor, int cap)
+    {
+        return new Timer(_ =>
+        {
+            lock (_gate)
+            {
+                if (_activePercent < floor)
+                {
+                    _activePercent = floor;
+                }
+                else if (_activePercent < cap)
+                {
+                    _activePercent++;
+                }
+            }
+        }, null, 400, 400);
+    }
+
+    private Timer WatchLocalFile(string localFile, long remoteSize)
+    {
+        return new Timer(_ =>
+        {
+            long length = 0;
+            try
+            {
+                var info = new FileInfo(localFile);
+                if (info.Exists)
+                {
+                    length = info.Length;
+                }
+            }
+            catch (IOException)
+            {
+                length = 0;
+            }
+
+            if (remoteSize > 0)
+            {
+                SetActivePercent(20 + (int)Math.Min(70, length * 70 / remoteSize));
+            }
+            else
+            {
+                Nudge(88);
+            }
+        }, null, 300, 300);
+    }
+
+    private long TryRemoteSize(string ip, int port, string user, string remoteFile)
+    {
+        try
+        {
+            using var client = Open<SftpClient>(ip, port, user);
+            client.Connect();
+            try
+            {
+                return client.GetAttributes(remoteFile).Size;
+            }
+            finally
+            {
+                client.Disconnect();
+            }
+        }
+        catch (Exception)
+        {
+            return 0;
         }
     }
 

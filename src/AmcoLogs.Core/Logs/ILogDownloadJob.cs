@@ -27,6 +27,8 @@ public sealed class LogDownloadJobStatus
 {
     public bool Running { get; init; }
     public string Phase { get; init; } = "";
+    public string? ActiveServiceAccountId { get; init; }
+    public int ActivePercent { get; init; }
     public IReadOnlyList<string> Log { get; init; } = [];
     public IReadOnlyList<LogDownloadResult> Results { get; init; } = [];
 }

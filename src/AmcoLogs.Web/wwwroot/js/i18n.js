@@ -228,6 +228,8 @@ const EN = {
   "Σταθερά": "Fixed",
   "Κινητά": "Mobile",
   "Logs": "Logs",
+  "Φόρτωση": "Loading",
+  "Αποτυχία ping. Μπορείς να αφήσεις το αρχείο χειροκίνητα.": "Ping failed. You can drop the file in by hand.",
   "Δεν κατεβαίνουν": "Not downloaded",
   "Άγνωστος τύπος:": "Unknown type:",
   "χωρίς ημερομηνία": "no date",

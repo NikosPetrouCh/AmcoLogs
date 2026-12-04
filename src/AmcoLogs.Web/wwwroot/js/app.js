@@ -183,12 +183,26 @@ dbBody.addEventListener("click", (event) => {
 });
 dbBody.addEventListener("change", (event) => {
   const target = event.target;
+  if (target.dataset.deskPickDevice) {
+    const id = target.dataset.deskPickDevice;
+    document.querySelectorAll(`input[data-desk-pick][data-desk-device="${cssAttr(id)}"]`).forEach((box) => {
+      box.checked = target.checked;
+      if (target.checked) {
+        deskPick.add(box.dataset.deskPick);
+      } else {
+        deskPick.delete(box.dataset.deskPick);
+      }
+    });
+    target.indeterminate = false;
+    return;
+  }
   if (target.dataset.deskPick) {
     if (target.checked) {
       deskPick.add(target.dataset.deskPick);
     } else {
       deskPick.delete(target.dataset.deskPick);
     }
+    syncDeviceMarks();
     return;
   }
   if (target.dataset.caseDate) {
@@ -1063,15 +1077,21 @@ function postFlowError(serviceAccountId, errorKind, note) {
   });
 }
 
-function progressBoxes(id) {
+function progressBoxes(id, logsPercent = null) {
   const progress = viewProgress(id);
   const items = [["IP", progress.ipMatched], ["Logs", progress.logsDownloaded], ["Report", progress.errorReported], ["Πόρισμα", progress.findingsReady]];
-  return `<span class="progress-boxes" data-progress="${escapeHtml(id)}">${items.map(([label, on]) =>
-    `<span class="progress-box${on ? " on" : ""}" title="${escapeHtml(t(label))}">${escapeHtml(t(label))}</span>`).join("")}</span>`;
+  return `<span class="progress-boxes" data-progress="${escapeHtml(id)}">${items.map(([label, on]) => {
+    const filling = label === "Logs" && logsPercent !== null && logsPercent !== undefined;
+    const pct = filling ? Math.max(0, Math.min(100, Math.round(Number(logsPercent) || 0))) : 0;
+    const done = on || pct >= 100;
+    const style = filling ? ` style="--fill:${pct}%"` : "";
+    const mark = filling ? ` data-log-fill="${escapeHtml(id)}"` : "";
+    return `<span class="progress-box${done ? " on" : ""}${filling ? " logs-fill" : ""}"${style}${mark} title="${escapeHtml(t(label))}">${escapeHtml(t(label))}</span>`;
+  }).join("")}</span>`;
 }
 
 function paintProgress(id) {
-  const html = progressBoxes(id);
+  const html = progressBoxes(id, currentStep === 3 ? logPercentFor(id) : null);
   document.querySelectorAll(".progress-boxes").forEach((box) => {
     if (box.dataset.progress === id) {
       box.outerHTML = html;
@@ -2241,8 +2261,9 @@ async function renderExcelArchive(token = deskRenderToken) {
       </form>`).join("") : ""}
     ${deskResultLines ? renderDeskResult(deskResultLines) : (focused ? renderInvestigationList(lines, true) : (generalMode === "exceptions" ? renderDeskFiles(cases) : renderInvestigationList(lines, false)))}
     ${deskOperator === "OSETH" && generalMode === "exceptions" && !focused && !deskResultLines ? renderLegacyFiles(legacy) : ""}
-    ${focused || deskResultLines ? "" : deskBack()}
+    ${deskResultLines || focused || generalMode === "devices" ? "" : deskBack()}
   `;
+  syncDeviceMarks();
 }
 
 function deskFold(title, body, open) {
@@ -2258,12 +2279,13 @@ function renderDeskFiles(cases) {
       <table>
         <thead>
           <tr>
-            <th>Ημερομηνία</th><th>Όνομα αρχείου</th><th>02</th><th>03</th><th>YES</th><th>NO</th><th>Κατάσταση</th><th>Συσκευές</th>
+            <th></th><th>Ημερομηνία</th><th>Όνομα αρχείου</th><th>02</th><th>03</th><th>YES</th><th>NO</th><th>Κατάσταση</th><th></th>
           </tr>
         </thead>
         <tbody>
           ${cases.map((item) => `
             <tr>
+              <td><button type="button" data-desk-open="${item.id}">${t("Συσκευές")}</button></td>
               <td>${dayField(`data-case-date="${item.id}"`, item.fileDate)}</td>
               <td>${escapeHtml(item.fileName || "")}</td>
               <td>${item.code02Count}</td>
@@ -2271,10 +2293,7 @@ function renderDeskFiles(cases) {
               <td>${item.yesCount}</td>
               <td>${item.noCount}</td>
               <td>${escapeHtml(statusText(item.investigationStatus))}</td>
-              <td>
-                <button type="button" data-desk-open="${item.id}">${t("Συσκευές")}</button>
-                <button type="button" data-desk-delete-case="${item.id}" data-desk-file="${escapeHtml(item.fileName || "")}">${t("Διαγραφή")}</button>
-              </td>
+              <td class="trash-cell">${trashButton(`data-desk-delete-case="${item.id}" data-desk-file="${escapeHtml(item.fileName || "")}"`)}</td>
             </tr>`).join("")}
         </tbody>
       </table>
@@ -2291,47 +2310,76 @@ function renderInvestigationList(lines, fromExcel) {
     history.push(group);
     byDevice.set(id, history);
   });
-  const close = fromExcel ? deskCloseButton() : "";
   if (!byDevice.size) {
-    return `<p class="hint">${fromExcel ? t("Αυτό το Excel δεν έχει συσκευές.") : `Καμία συσκευή ακόμη μέσα στο ${scopePlace()}.`}</p>${close}`;
+    return `<p class="hint">${fromExcel ? t("Αυτό το Excel δεν έχει συσκευές.") : `Καμία συσκευή ακόμη μέσα στο ${scopePlace()}.`}</p>${deskActionBar(fromExcel)}`;
   }
   const rows = [...byDevice.entries()].map(([id, days]) => {
     const station = days.flat().find((line) => line.stationName)?.stationName;
     const terminal = days.flat().find((line) => line.terminalCode)?.terminalCode;
     const editing = days.some((group) => deskLineKey(group[0]) === deskEditKey);
-    return `
-    <details${editing ? " open" : ""}>
-      <summary class="mono">${escapeHtml(id)}${deviceIsComplete(id) ? ` · ${t("Ολοκληρώθηκε")}` : ""}${deskOperator === "OASA" ? ` · ${escapeHtml(station || "χωρίς σταθμό")}${terminal ? ` · τερματικό ${escapeHtml(terminal)}` : ""}` : ""} ${progressBoxes(id)}</summary>
-      <div class="table-wrap desk-table">
-        <table>
-          <thead><tr><th></th><th>Ημερομηνία</th>${deskOperator === "OASA" ? "<th>Τερματικό</th><th>Σταθμός</th>" : ""}<th>Προέλευση</th><th>Συναλλαγές</th><th>Συμπέρασμα</th><th></th></tr></thead>
-          <tbody>
-            ${days.map((group) => {
-              const line = group[0];
-              const key = deskLineKey(line);
-              return `
+    const dayBoxes = days.map((group) => {
+      const line = group[0];
+      const key = deskLineKey(line);
+      return `
               <tr>
-                <td><input type="checkbox" data-desk-pick="${escapeHtml(key)}" ${deskPick.has(key) ? "checked" : ""}></td>
+                <td><input type="checkbox" data-desk-pick="${escapeHtml(key)}" data-desk-device="${escapeHtml(id)}" ${deskPick.has(key) ? "checked" : ""}></td>
                 <td>${escapeHtml(formatFileDay(lineDay(line)))}</td>
                 ${deskOperator === "OASA" ? `<td>${escapeHtml(line.terminalCode || "")}</td><td>${escapeHtml(line.stationName || "")}</td>` : ""}
                 <td>${escapeHtml(line.origin === "device" ? t("συσκευή") : (line.fileName || "excel"))}</td>
                 <td>${group.length}</td>
                 <td>${escapeHtml(line.conclusion || "—")}</td>
-                <td>${deskDeviceAction(line)} <button type="button" data-desk-edit="${escapeHtml(key)}">${t("Επεξεργασία")}</button> <button type="button" data-desk-delete-device="${escapeHtml(key)}">${t("Διαγραφή")}</button></td>
+                <td class="row-actions">${deskDeviceAction(line)} <button type="button" data-desk-edit="${escapeHtml(key)}">${t("Επεξεργασία")}</button></td>
+                <td class="trash-cell">${trashButton(`data-desk-delete-device="${escapeHtml(key)}"`)}</td>
               </tr>
-              ${deskEditKey === key ? `<tr><td colspan="8">${renderDeskEdit(group)}</td></tr>` : ""}`;
-            }).join("")}
-          </tbody>
-        </table>
-      </div>
-    </details>`;
+              ${deskEditKey === key ? `<tr><td colspan="9">${renderDeskEdit(group)}</td></tr>` : ""}`;
+    }).join("");
+    return `
+    <div class="desk-device">
+      ${fromExcel ? `<label class="desk-device-mark"><input type="checkbox" data-desk-pick-device="${escapeHtml(id)}"></label>` : ""}
+      <details${editing ? " open" : ""}>
+        <summary class="mono">${escapeHtml(id)}${deviceIsComplete(id) ? ` · ${t("Ολοκληρώθηκε")}` : ""}${deskOperator === "OASA" ? ` · ${escapeHtml(station || "χωρίς σταθμό")}${terminal ? ` · τερματικό ${escapeHtml(terminal)}` : ""}` : ""} ${progressBoxes(id)}</summary>
+        <div class="table-wrap desk-table">
+          <table>
+            <thead><tr><th></th><th>Ημερομηνία</th>${deskOperator === "OASA" ? "<th>Τερματικό</th><th>Σταθμός</th>" : ""}<th>Προέλευση</th><th>Συναλλαγές</th><th>Συμπέρασμα</th><th></th><th></th></tr></thead>
+            <tbody>${dayBoxes}</tbody>
+          </table>
+        </div>
+      </details>
+    </div>`;
   }).join("");
+  return `${rows}${deskActionBar(fromExcel)}`;
+}
+
+function cssAttr(value) {
+  return String(value).replace(/\\/g, "\\\\").replace(/"/g, "\\\"");
+}
+
+function trashButton(attrs) {
+  return `<button type="button" class="trash-btn" ${attrs} title="${t("Διαγραφή")}" aria-label="${t("Διαγραφή")}">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V5h6v2M7 7l1 12h8l1-12"/></svg>
+  </button>`;
+}
+
+function deskActionBar(fromExcel) {
+  const back = fromExcel
+    ? `<button type="button" data-desk-close="1">${t("Πίσω")}</button>`
+    : `<button type="button" class="desk-up" data-desk-up="1">${t("Πίσω")}</button>`;
   return `
-    <div class="actions">
-      <button type="button" class="primary" data-desk-investigate="1">${t("Διερεύνηση επιλεγμένων")}</button>
-    </div>
     <p id="desk-pick-status" class="hint"></p>
-    ${rows}${close}`;
+    <div class="actions actions-back desk-foot">
+      ${back}
+      <button type="button" class="primary" data-desk-investigate="1">${t("Διερεύνηση επιλεγμένων")}</button>
+    </div>`;
+}
+
+function syncDeviceMarks() {
+  document.querySelectorAll("[data-desk-pick-device]").forEach((box) => {
+    const id = box.dataset.deskPickDevice;
+    const days = [...document.querySelectorAll(`input[data-desk-pick][data-desk-device="${cssAttr(id)}"]`)];
+    const on = days.filter((item) => item.checked).length;
+    box.checked = days.length > 0 && on === days.length;
+    box.indeterminate = on > 0 && on < days.length;
+  });
 }
 
 function deskLineKey(line) {
@@ -3019,23 +3067,27 @@ function renderDownload() {
   const fixed = readyDevices.filter((device) => device.mobility === "Fixed");
   const mobile = readyDevices.filter((device) => device.mobility === "Mobile");
   const other = readyDevices.filter((device) => device.mobility !== "Fixed" && device.mobility !== "Mobile");
+  const sections = [
+    [t("Κινητά"), mobile, ""],
+    [t("Σταθερά"), fixed, ""],
+    [t("Άγνωστο"), other, ""],
+    [t("Έχουν ήδη log"), already, ""],
+    [t("Δεν κατεβαίνουν"), skippedDevices, t("Αποτυχία ping. Μπορείς να αφήσεις το αρχείο χειροκίνητα.")]
+  ];
 
   dlBody.innerHTML = `
     <h2>Logs</h2>
-    <p class="hint">Θα κατέβουν ${readyDevices.length} συσκευές με επιτυχές ping${already.length ? `. ${already.length} έχουν ήδη log και δεν χρειάζονται ping` : ""}${skippedDevices.length ? `. ${skippedDevices.length} χωρίς log και χωρίς επιτυχές ping δεν κατεβαίνουν` : ""}. Middleware: το nlog. Κινητό: κατεβαίνει το zip και γίνεται extract. Άλλο service: journalctl στο home και κατέβασμα από εκεί. Φάκελος: Desktop\\Amco files\\logs\\OSETH.</p>
-    ${already.length ? `<h3>${t("Έχουν ήδη log")}</h3>${deviceMiniList(already)}` : ""}
-    <div class="split">
-      <div>
-        <h3>Σταθερά</h3>
-        ${deviceMiniList(fixed)}
-      </div>
-      <div>
-        <h3>Κινητά</h3>
-        ${deviceMiniList(mobile)}
-      </div>
+    <div class="dl-overall" id="dl-overall">
+      <span class="dl-overall-label">${t("Φόρτωση")}</span>
+      <span class="dl-overall-track"><span class="dl-overall-fill" id="dl-overall-fill"></span></span>
+      <span class="dl-overall-pct" id="dl-overall-pct">0%</span>
     </div>
-    ${other.length ? `<p class="hint">Άγνωστος τύπος: ${other.map((device) => device.serviceAccountId).join(", ")}</p>` : ""}
-    ${skippedDevices.length ? `<h3>Δεν κατεβαίνουν</h3><p class="hint">Αποτυχία ping. Μπορείς να αφήσεις το αρχείο χειροκίνητα.</p>${deviceMiniList(skippedDevices)}` : ""}
+    <p class="hint">Θα κατέβουν ${readyDevices.length} συσκευές με επιτυχές ping${already.length ? `. ${already.length} έχουν ήδη log και δεν χρειάζονται ping` : ""}${skippedDevices.length ? `. ${skippedDevices.length} χωρίς log και χωρίς επιτυχές ping δεν κατεβαίνουν` : ""}. Middleware: το nlog. Κινητό: κατεβαίνει το zip και γίνεται extract. Άλλο service: journalctl στο home και κατέβασμα από εκεί. Φάκελος: Desktop\\Amco files\\logs\\OSETH.</p>
+    ${sections.filter(([, list]) => list.length).map(([title, list, note]) => `
+      <h3>${title}</h3>
+      ${note ? `<p class="hint">${note}</p>` : ""}
+      ${deviceMiniList(list)}
+    `).join("")}
     <pre id="dl-log" class="run-log"></pre>
     <div class="actions">
       <button type="button" class="primary" id="start-download" onclick="startLogDownload()" ${readyDevices.length ? "" : "disabled"}>${t("Κατέβασμα με scp")}</button>
@@ -3047,24 +3099,80 @@ function renderDownload() {
           : `<button type="button" id="back-tb" onclick="goToStep(2)">${t("Πίσω στις IPs")}</button>`}
     </div>
   `;
+  paintDownloadBars();
 }
 
 function deviceMiniList(list) {
   if (!list.length) {
-    return `<p class="hint">Καμία συσκευή σε αυτή την ομάδα.</p>`;
+    return "";
   }
   return `<div class="device-list">${list.map((device) => `
-    <div class="device-progress-line">${batchCheck(device)}${progressBoxes(device.serviceAccountId)}</div>
     <div class="device-row dl-row">
-      <span class="mono">${escapeHtml(device.serviceAccountId)}</span>
-      <span>${mobilityLabel(device.mobility)}${device.mobility === "Mobile" ? " · zip" : ""} · ${escapeHtml(serviceLabel(device.logService))} · ${(device.logDates || []).join(", ") || "χωρίς ημερομηνία"}${device.clockTime ? " · " + escapeHtml(device.clockTime) : ""} · ${escapeHtml(pingDownloadLabel(device))}</span>
+      ${progressBoxes(device.serviceAccountId, logPercentFor(device))}
+      <span class="mono dl-id">${escapeHtml(device.serviceAccountId)}</span>
+      <span class="dl-meta">${mobilityLabel(device.mobility)}${device.mobility === "Mobile" ? " · zip" : ""} · ${escapeHtml(serviceLabel(device.logService))} · ${(device.logDates || []).join(", ") || "χωρίς ημερομηνία"}${device.clockTime ? " · " + escapeHtml(device.clockTime) : ""} · ${escapeHtml(pingDownloadLabel(device))}</span>
       <input class="ip-edit" data-id="${escapeHtml(device.serviceAccountId)}" value="${escapeHtml(device.ip || "")}" placeholder="IP" onchange="saveDeviceMapping(this)">
-      <label class="log-drop">Drop / επιλογή nlog
+      <label class="log-drop">Drop
         <input type="file" accept=".log,.zip,.txt" data-id="${escapeHtml(device.serviceAccountId)}" onchange="uploadManualLog(this)">
       </label>
       <span class="mono dl-status">${escapeHtml(device.downloadStatus || "—")}</span>
     </div>
   `).join("")}</div>`;
+}
+
+let dlClock = { id: null, started: 0 };
+
+function logPercentFor(deviceOrId) {
+  const id = typeof deviceOrId === "string" ? deviceOrId : deviceOrId?.serviceAccountId;
+  const device = typeof deviceOrId === "string"
+    ? devices.find((item) => item.serviceAccountId === id)
+    : deviceOrId;
+  if (!id) {
+    return 0;
+  }
+  if (device && hasDeviceLog(device)) {
+    return 100;
+  }
+  const status = window.__dlStatus;
+  const result = (status?.results || []).find((item) => item.serviceAccountId === id);
+  if (result) {
+    if (result.status === "downloaded" || result.status === "empty" || result.localPath) {
+      return 100;
+    }
+    return 0;
+  }
+  if (status?.running && status.activeServiceAccountId === id && typeof status.activePercent === "number") {
+    return status.activePercent;
+  }
+  const phase = status?.phase || "";
+  if (status?.running && (phase === id || phase.startsWith(id + " "))) {
+    if (dlClock.id !== id) {
+      dlClock = { id, started: performance.now() };
+    }
+    const elapsed = (performance.now() - dlClock.started) / 1000;
+    return Math.min(92, Math.round(92 * (1 - Math.exp(-elapsed / 28))));
+  }
+  return 0;
+}
+
+function paintDownloadBars() {
+  const meter = workingDevices().filter((device) => hasDeviceLog(device) || readyToDownload(device));
+  const overall = meter.length
+    ? Math.round(meter.reduce((sum, device) => sum + logPercentFor(device), 0) / meter.length)
+    : 0;
+  const fill = document.querySelector("#dl-overall-fill");
+  const pct = document.querySelector("#dl-overall-pct");
+  if (fill) {
+    fill.style.width = overall + "%";
+  }
+  if (pct) {
+    pct.textContent = overall + "%";
+  }
+  document.querySelectorAll("[data-log-fill]").forEach((box) => {
+    const value = logPercentFor(box.dataset.logFill);
+    box.style.setProperty("--fill", value + "%");
+    box.classList.toggle("on", value >= 100);
+  });
 }
 
 async function saveDeviceMapping(input) {
@@ -3209,6 +3317,9 @@ function pollLogDownload() {
   if (window.__dlTimer) {
     clearInterval(window.__dlTimer);
   }
+  if (window.__dlPaint) {
+    clearInterval(window.__dlPaint);
+  }
   const tick = async () => {
     try {
       const response = await fetch("/api/logs/status");
@@ -3216,9 +3327,11 @@ function pollLogDownload() {
         return;
       }
       const status = await response.json();
+      window.__dlStatus = status;
       applyDownloadStatus(status);
       if (!status.running) {
         clearInterval(window.__dlTimer);
+        clearInterval(window.__dlPaint);
         const button = document.querySelector("#start-download");
         if (button) {
           button.disabled = false;
@@ -3229,7 +3342,12 @@ function pollLogDownload() {
     }
   };
   tick();
-  window.__dlTimer = setInterval(tick, 1500);
+  window.__dlTimer = setInterval(tick, 400);
+  window.__dlPaint = setInterval(() => {
+    if (currentStep === 3) {
+      paintDownloadBars();
+    }
+  }, 200);
 }
 
 function applyDownloadStatus(status) {
@@ -3279,6 +3397,7 @@ function applyDownloadStatus(status) {
     }
   });
   setDlLog((status.log || []).join("\n"));
+  paintDownloadBars();
   const cases = document.querySelector("#step-download #log-cases");
   if (cases && !status.running) {
     cases.innerHTML = renderLogCases();
