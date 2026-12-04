@@ -327,6 +327,18 @@ button, input {
   border-color: #6a8f62;
 }
 
+.progress-box-label {
+  position: relative;
+  z-index: 1;
+}
+
+.progress-box.logs-done {
+  background: #2fe2a0;
+  color: #0e3b2e;
+  border-color: #14a56c;
+  font-weight: 600;
+}
+
 .done-label {
   font-size: 12px;
 }
@@ -482,15 +494,17 @@ button, input {
   display: block;
   height: 100%;
   width: 0%;
-  background: #6aaa64;
+  background: #2fe2a0;
   transition: width 0.35s linear;
 }
 
 .progress-box.logs-fill {
   position: relative;
   overflow: hidden;
-  background: #f7f3ea;
-  color: var(--ink);
+  isolation: isolate;
+  background: #e9fbf3;
+  color: #0e3b2e;
+  border-color: #8edfb8;
 }
 
 .progress-box.logs-fill::before {
@@ -500,13 +514,14 @@ button, input {
   top: 0;
   bottom: 0;
   width: var(--fill, 0%);
-  background: #7dba78;
+  background: #2fe2a0;
+  z-index: 0;
   transition: width 0.35s linear;
 }
 
 .progress-box.logs-fill.on {
-  color: var(--ink);
-  border-color: #6a8f62;
+  color: #0e3b2e;
+  border-color: #14a56c;
 }
 
 .log-drop {

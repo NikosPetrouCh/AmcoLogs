@@ -166,25 +166,19 @@ public sealed class LogsController : ControllerBase
             clockText = TransactionClock.FromTimestamp(request.TransactionDate);
         }
 
-        if (TransactionClock.TryParse(clockText, out var clock))
+        TimeOnly? clock = TransactionClock.TryParse(clockText, out var parsed) ? parsed : null;
+        if (clock is null
+            && string.IsNullOrWhiteSpace(request.TransactionId)
+            && string.IsNullOrWhiteSpace(request.Rrn))
         {
-            return Ok(WithFlow(
-    _slices.ReadByClock(
-        request.Path,
-        clock,
-        request.TransactionDate,
-        request.TransactionId),
-    request.Profile,
-    request.Path,
-    clockText));
+            return BadRequest(new { message = "Χρειάζεται Transaction ID, RRN ή ώρα συναλλαγής." });
         }
 
-        if (string.IsNullOrWhiteSpace(request.TransactionId))
-        {
-            return BadRequest(new { message = "Χρειάζεται ώρα συναλλαγής ή Transaction ID." });
-        }
-
-        return Ok(WithFlow(_slices.Read(request.Path, request.TransactionId, request.TransactionDate), request.Profile, request.Path, clockText));
+        return Ok(WithFlow(
+            _slices.ReadMatch(request.Path, request.TransactionId, request.Rrn, clock, request.TransactionDate),
+            request.Profile,
+            request.Path,
+            clockText));
     }
 
     [HttpPost("inspect")]
@@ -397,6 +391,7 @@ public sealed class LogSliceRequest
 {
     public string? Path { get; set; }
     public string? TransactionId { get; set; }
+    public string? Rrn { get; set; }
     public DateTime? TransactionDate { get; set; }
     public string? ClockTime { get; set; }
     public string? Profile { get; set; }

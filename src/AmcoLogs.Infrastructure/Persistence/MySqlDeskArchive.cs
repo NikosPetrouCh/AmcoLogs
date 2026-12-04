@@ -69,11 +69,11 @@ public sealed class MySqlDeskArchive
                 $"""
                 INSERT INTO desk_case_line_{scope} (
                 id, case_id, `row_number`, service_account_id, fault_type, result_code, decision,
-                    logs_downloaded, investigation_status, conclusion, transaction_id, transaction_date, amount,
+                    logs_downloaded, investigation_status, conclusion, transaction_id, rrn, transaction_date, amount,
                     terminal_code, station_name)
                 VALUES (
                     @id, @caseId, @rowNumber, @serviceAccountId, @faultType, @resultCode, @decision,
-                    0, 'open', @conclusion, @transactionId, @transactionDate, @amount,
+                    0, 'open', @conclusion, @transactionId, @rrn, @transactionDate, @amount,
                     @terminal, @station);
                 """, connection, transaction);
             lineCommand.Parameters.AddWithValue("@id", Guid.NewGuid().ToString());
@@ -85,6 +85,7 @@ public sealed class MySqlDeskArchive
             lineCommand.Parameters.AddWithValue("@decision", (object?)NormalizeDecision(line.Decision) ?? DBNull.Value);
             lineCommand.Parameters.AddWithValue("@conclusion", (object?)NormalizeDecision(line.Decision) ?? DBNull.Value);
             lineCommand.Parameters.AddWithValue("@transactionId", (object?)line.TransactionId ?? DBNull.Value);
+            lineCommand.Parameters.AddWithValue("@rrn", (object?)line.Rrn ?? DBNull.Value);
             lineCommand.Parameters.AddWithValue("@transactionDate", (object?)line.TransactionDate ?? DBNull.Value);
             lineCommand.Parameters.AddWithValue("@amount", (object?)line.Amount ?? DBNull.Value);
             lineCommand.Parameters.AddWithValue("@terminal", (object?)NullIfEmpty(line.TerminalCode) ?? DBNull.Value);
@@ -122,6 +123,7 @@ public sealed class MySqlDeskArchive
                 ResultCode = row.Immediate.EticketTransactionResult,
                 Decision = row.Decision,
                 TransactionId = row.Immediate.TransactionId,
+                Rrn = row.Immediate.Rrn,
                 TransactionDate = row.Immediate.TransactionDate,
                 Amount = row.Immediate.Amount,
                 FaultType = row.StatusCode,
@@ -178,7 +180,7 @@ public sealed class MySqlDeskArchive
         await using var connection = await OpenAsync(cancellationToken);
         var sql = $"""
             SELECT l.id, l.case_id, l.`row_number`, l.service_account_id, l.fault_type, l.result_code, l.decision,
-                   l.logs_downloaded, l.investigation_status, l.conclusion, l.transaction_id, l.transaction_date, l.amount,
+                   l.logs_downloaded, l.investigation_status, l.conclusion, l.transaction_id, l.rrn, l.transaction_date, l.amount,
                    l.terminal_code, l.station_name,
                    c.file_name, c.file_date, c.origin
             FROM desk_case_line_{scope} l
@@ -833,6 +835,7 @@ public sealed class MySqlDeskArchive
             InvestigationStatus = reader.GetString("investigation_status"),
             Conclusion = reader.IsDBNull(reader.GetOrdinal("conclusion")) ? null : reader.GetString("conclusion"),
             TransactionId = reader.IsDBNull(reader.GetOrdinal("transaction_id")) ? null : reader.GetString("transaction_id"),
+            Rrn = reader.IsDBNull(reader.GetOrdinal("rrn")) ? null : reader.GetString("rrn"),
             TransactionDate = reader.IsDBNull(txOrdinal) ? null : reader.GetDateTime(txOrdinal),
             Amount = reader.IsDBNull(reader.GetOrdinal("amount")) ? null : reader.GetDecimal("amount"),
             TerminalCode = reader.IsDBNull(reader.GetOrdinal("terminal_code")) ? null : reader.GetString("terminal_code"),

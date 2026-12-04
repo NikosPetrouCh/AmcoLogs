@@ -17,4 +17,6 @@ public sealed class LogSliceResult
     public IReadOnlyList<LogSliceLine> Lines { get; init; } = [];
     public FlowReading? Flow { get; init; }
     public string? SavedPath { get; init; }
+    public int TransactionIdCount { get; init; }
+    public int RrnCount { get; init; }
 }

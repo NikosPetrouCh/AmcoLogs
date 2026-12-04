@@ -58,6 +58,7 @@ public static class DeskTables
                     investigation_status VARCHAR(32) NOT NULL DEFAULT 'open',
                     conclusion VARCHAR(8) NULL,
                     transaction_id VARCHAR(64) NULL,
+                    rrn VARCHAR(64) NULL,
                     transaction_date DATETIME(6) NULL,
                     amount DECIMAL(12,4) NULL,
                     terminal_code VARCHAR(64) NULL,
@@ -192,6 +193,7 @@ public static class DeskTables
         {
             yield return $"ALTER TABLE desk_case_line_{scope} ADD COLUMN terminal_code VARCHAR(64) NULL";
             yield return $"ALTER TABLE desk_case_line_{scope} ADD COLUMN station_name VARCHAR(128) NULL";
+            yield return $"ALTER TABLE desk_case_line_{scope} ADD COLUMN rrn VARCHAR(64) NULL";
             yield return $"ALTER TABLE desk_ip_{scope} ADD COLUMN terminal_code VARCHAR(64) NULL";
             yield return $"ALTER TABLE desk_ip_{scope} ADD COLUMN station_name VARCHAR(128) NULL";
             yield return $"ALTER TABLE desk_error_entry_{scope} ADD COLUMN note VARCHAR(255) NULL";

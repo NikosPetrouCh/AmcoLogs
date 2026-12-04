@@ -839,7 +839,7 @@ function viewProgress(id) {
   return {
     ...stored,
     ipMatched: stored.ipMatched || Boolean(device?.ip),
-    logsDownloaded: stored.logsDownloaded
+    logsDownloaded: stored.logsDownloaded || Boolean(device?.localPath)
   };
 }
 
@@ -1081,12 +1081,14 @@ function progressBoxes(id, logsPercent = null) {
   const progress = viewProgress(id);
   const items = [["IP", progress.ipMatched], ["Logs", progress.logsDownloaded], ["Report", progress.errorReported], ["Πόρισμα", progress.findingsReady]];
   return `<span class="progress-boxes" data-progress="${escapeHtml(id)}">${items.map(([label, on]) => {
-    const filling = label === "Logs" && logsPercent !== null && logsPercent !== undefined;
-    const pct = filling ? Math.max(0, Math.min(100, Math.round(Number(logsPercent) || 0))) : 0;
-    const done = on || pct >= 100;
+    const asked = label === "Logs" && logsPercent !== null && logsPercent !== undefined;
+    const pct = asked ? Math.max(0, Math.min(100, Math.round(Number(logsPercent) || 0))) : 0;
+    const logsDone = label === "Logs" && (on || pct >= 100);
+    const filling = label === "Logs" && !logsDone && asked;
     const style = filling ? ` style="--fill:${pct}%"` : "";
-    const mark = filling ? ` data-log-fill="${escapeHtml(id)}"` : "";
-    return `<span class="progress-box${done ? " on" : ""}${filling ? " logs-fill" : ""}"${style}${mark} title="${escapeHtml(t(label))}">${escapeHtml(t(label))}</span>`;
+    const mark = label === "Logs" ? ` data-log-fill="${escapeHtml(id)}"` : "";
+    const cls = `progress-box${on && !logsDone ? " on" : ""}${logsDone ? " logs-done" : ""}${filling ? " logs-fill" : ""}`;
+    return `<span class="${cls}"${style}${mark} title="${escapeHtml(t(label))}"><span class="progress-box-label">${escapeHtml(t(label))}</span></span>`;
   }).join("")}</span>`;
 }
 
@@ -1727,6 +1729,7 @@ async function fileOasaCase(network) {
       decision: row.decision,
       transactionId: row.immediate?.transactionId,
       transactionDate: row.immediate?.transactionDate,
+      rrn: row.immediate?.rrn || null,
       amount: row.immediate?.amount,
       faultType: row.statusCode || null,
       terminalCode: row.oasaTerminal || null,
@@ -1792,7 +1795,7 @@ async function resumeDeskCase(caseId) {
       eticketTransactionResult: line.resultCode,
       transactionId: line.transactionId,
       transactionDate: line.transactionDate,
-      rrn: null
+      rrn: line.rrn || null
     }
   }));
   currentView = "flow";
@@ -1859,7 +1862,7 @@ async function continueDeskDevice(caseId, serviceAccountId, day) {
       eticketTransactionResult: line.resultCode,
       transactionId: line.transactionId,
       transactionDate: line.transactionDate,
-      rrn: null
+      rrn: line.rrn || null
     }
   }));
   refreshDevices();
@@ -2314,6 +2317,11 @@ function renderInvestigationList(lines, fromExcel) {
     return `<p class="hint">${fromExcel ? t("Αυτό το Excel δεν έχει συσκευές.") : `Καμία συσκευή ακόμη μέσα στο ${scopePlace()}.`}</p>${deskActionBar(fromExcel)}`;
   }
   const rows = [...byDevice.entries()].map(([id, days]) => {
+    days.flat().forEach((line) => {
+      if (line.logsDownloaded) {
+        progressFor(id).logsDownloaded = true;
+      }
+    });
     const station = days.flat().find((line) => line.stationName)?.stationName;
     const terminal = days.flat().find((line) => line.terminalCode)?.terminalCode;
     const editing = days.some((group) => deskLineKey(group[0]) === deskEditKey);
@@ -2538,7 +2546,7 @@ async function investigateDeskSelection() {
       eticketTransactionResult: line.resultCode,
       transactionId: line.transactionId,
       transactionDate: line.transactionDate,
-      rrn: null
+      rrn: line.rrn || null
     }
   }));
   refreshDevices();
@@ -3170,8 +3178,15 @@ function paintDownloadBars() {
   }
   document.querySelectorAll("[data-log-fill]").forEach((box) => {
     const value = logPercentFor(box.dataset.logFill);
-    box.style.setProperty("--fill", value + "%");
-    box.classList.toggle("on", value >= 100);
+    const done = value >= 100;
+    box.classList.toggle("logs-fill", !done);
+    box.classList.toggle("logs-done", done);
+    box.classList.toggle("on", false);
+    if (done) {
+      box.style.removeProperty("--fill");
+    } else {
+      box.style.setProperty("--fill", value + "%");
+    }
   });
 }
 
@@ -3361,6 +3376,10 @@ function applyDownloadStatus(status) {
       if (result.localPath) {
           const pathChanged = device.localPath !== result.localPath;
           device.localPath = result.localPath;
+          if (!progressFor(device.serviceAccountId).logsDownloaded) {
+            markDeviceProgress(device.serviceAccountId, { logsDownloaded: true });
+            noteDeskLogs(device.serviceAccountId);
+          }
           if (!device.slicesCaptured || pathChanged) {
             device.slicesCaptured = true;
             captureDeviceSlices(device);
@@ -3622,6 +3641,7 @@ async function openLogSlice(button) {
     body: JSON.stringify({
       path: device.localPath,
       transactionId,
+      rrn: row?.immediate?.rrn || null,
       transactionDate: row?.immediate.transactionDate || null,
       clockTime: clockTime || null,
       profile: flowProfile(row),
@@ -3851,6 +3871,7 @@ async function fetchAndStoreSlice(device, row) {
     body: JSON.stringify({
       path: device.localPath,
       transactionId,
+      rrn: row.immediate?.rrn || null,
       transactionDate: row.immediate?.transactionDate || null,
       clockTime: clockTime || null,
       profile: flowProfile(row),

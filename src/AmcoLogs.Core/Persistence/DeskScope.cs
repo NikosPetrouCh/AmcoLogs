@@ -65,6 +65,7 @@ public sealed class DeskCaseLine
     public string InvestigationStatus { get; init; } = "open";
     public string? Conclusion { get; init; }
     public string? TransactionId { get; init; }
+    public string? Rrn { get; init; }
     public DateTime? TransactionDate { get; init; }
     public decimal? Amount { get; init; }
     public string? TerminalCode { get; init; }
@@ -95,6 +96,7 @@ public sealed class DeskLineDraft
     public string? ResultCode { get; set; }
     public string? Decision { get; set; }
     public string? TransactionId { get; set; }
+    public string? Rrn { get; set; }
     public DateTime? TransactionDate { get; set; }
     public decimal? Amount { get; set; }
     public string? TerminalCode { get; set; }
