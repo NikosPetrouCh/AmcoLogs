@@ -11,7 +11,9 @@ public sealed class MySqlAmcoLogsStore : IAmcoLogsStore
 {
     private readonly LocalConnectionStore _connectionStore;
     private readonly object _gate = new();
+    private readonly SemaphoreSlim _schemaGate = new(1, 1);
     private MySqlConnectionSettings? _settings;
+    private int _schemaReady;
 
     public MySqlAmcoLogsStore(LocalConnectionStore connectionStore)
     {
@@ -73,7 +75,9 @@ public sealed class MySqlAmcoLogsStore : IAmcoLogsStore
 
         await using var connection = new MySqlConnection(BuildConnectionString(settings, includeDatabase: true));
         await connection.OpenAsync(cancellationToken);
-        await EnsureSchemaAsync(connection, cancellationToken);
+        Volatile.Write(ref _schemaReady, 0);
+        DeskTables.ResetApplied();
+        await EnsureSchemaOnceAsync(connection, cancellationToken);
 
         lock (_gate)
         {
@@ -92,7 +96,7 @@ public sealed class MySqlAmcoLogsStore : IAmcoLogsStore
 
         await using var connection = new MySqlConnection(BuildConnectionString(settings, includeDatabase: true));
         await connection.OpenAsync(cancellationToken);
-        await EnsureSchemaAsync(connection, cancellationToken);
+        await EnsureSchemaOnceAsync(connection, cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
 
         await using (var batch = new MySqlCommand(
@@ -224,6 +228,16 @@ public sealed class MySqlAmcoLogsStore : IAmcoLogsStore
         };
     }
 
+    public async Task DeleteImportAsync(Guid batchId, CancellationToken cancellationToken = default)
+    {
+        var settings = RequireSettings();
+        await using var connection = new MySqlConnection(BuildConnectionString(settings, includeDatabase: true));
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new MySqlCommand("DELETE FROM excel_import_batches WHERE id = @id;", connection);
+        command.Parameters.AddWithValue("@id", batchId.ToString());
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     public async Task<IReadOnlyList<SavedExcelImport>> ListRecentImportsAsync(int take = 20, CancellationToken cancellationToken = default)
     {
         var settings = CurrentSettings();
@@ -234,7 +248,7 @@ public sealed class MySqlAmcoLogsStore : IAmcoLogsStore
 
         await using var connection = new MySqlConnection(BuildConnectionString(settings, includeDatabase: true));
         await connection.OpenAsync(cancellationToken);
-        await EnsureSchemaAsync(connection, cancellationToken);
+        await EnsureSchemaOnceAsync(connection, cancellationToken);
         await using var command = new MySqlCommand(
             """
             SELECT b.id, b.file_name, b.imported_at, b.row_count,
@@ -282,7 +296,7 @@ public sealed class MySqlAmcoLogsStore : IAmcoLogsStore
 
         await using var connection = new MySqlConnection(BuildConnectionString(settings, includeDatabase: true));
         await connection.OpenAsync(cancellationToken);
-        await EnsureSchemaAsync(connection, cancellationToken);
+        await EnsureSchemaOnceAsync(connection, cancellationToken);
         await using var command = new MySqlCommand(
             """
             SELECT r.batch_id, b.file_name, b.imported_at, r.`row_number`,
@@ -319,7 +333,7 @@ public sealed class MySqlAmcoLogsStore : IAmcoLogsStore
             BuildConnectionString(settings, includeDatabase: true));
 
         await connection.OpenAsync(cancellationToken);
-        await EnsureSchemaAsync(connection, cancellationToken);
+        await EnsureSchemaOnceAsync(connection, cancellationToken);
 
         await using var command = new MySqlCommand(
             """
@@ -392,7 +406,7 @@ public sealed class MySqlAmcoLogsStore : IAmcoLogsStore
             BuildConnectionString(settings, includeDatabase: true));
 
         await connection.OpenAsync(cancellationToken);
-        await EnsureSchemaAsync(connection, cancellationToken);
+        await EnsureSchemaOnceAsync(connection, cancellationToken);
 
         await using var command = new MySqlCommand(
             """
@@ -502,7 +516,7 @@ public sealed class MySqlAmcoLogsStore : IAmcoLogsStore
 
         await connection.OpenAsync(cancellationToken);
 
-        await EnsureSchemaAsync(connection, cancellationToken);
+        await EnsureSchemaOnceAsync(connection, cancellationToken);
 
         await using var transaction =
             await connection.BeginTransactionAsync(cancellationToken);
@@ -593,7 +607,7 @@ public sealed class MySqlAmcoLogsStore : IAmcoLogsStore
         {
             await using var connection = new MySqlConnection(BuildConnectionString(settings, includeDatabase: true));
             await connection.OpenAsync(cancellationToken);
-            await EnsureSchemaAsync(connection, cancellationToken);
+            await EnsureSchemaOnceAsync(connection, cancellationToken);
             await using var command = new MySqlCommand(
                 """
                 SELECT r.batch_id, b.file_name, b.imported_at, r.`row_number`,
@@ -737,6 +751,30 @@ public sealed class MySqlAmcoLogsStore : IAmcoLogsStore
         catch
         {
             return [];
+        }
+    }
+
+    private async Task EnsureSchemaOnceAsync(MySqlConnection connection, CancellationToken cancellationToken)
+    {
+        if (Volatile.Read(ref _schemaReady) == 1)
+        {
+            return;
+        }
+
+        await _schemaGate.WaitAsync(cancellationToken);
+        try
+        {
+            if (_schemaReady == 1)
+            {
+                return;
+            }
+
+            await EnsureSchemaAsync(connection, cancellationToken);
+            Volatile.Write(ref _schemaReady, 1);
+        }
+        finally
+        {
+            _schemaGate.Release();
         }
     }
 
@@ -987,7 +1025,8 @@ public sealed class MySqlAmcoLogsStore : IAmcoLogsStore
             CharacterSet = "utf8mb4",
             SslMode = MySqlSslMode.Preferred,
             AllowPublicKeyRetrieval = true,
-            AllowLoadLocalInfile = false
+            AllowLoadLocalInfile = false,
+            ConnectionTimeout = 5
         };
 
         if (includeDatabase)

@@ -46,6 +46,22 @@ public sealed class DeskController : ControllerBase
             return new { ok = true };
         });
 
+    [HttpDelete("cases/{id:guid}")]
+    public Task<IActionResult> DeleteCase(Guid id, [FromQuery] string? @operator, [FromQuery] string? network, CancellationToken cancellationToken) =>
+        Run(async () =>
+        {
+            await _archive.DeleteCaseAsync(id, @operator, network, cancellationToken);
+            return new { ok = true };
+        });
+
+    [HttpPost("lines/delete")]
+    public Task<IActionResult> DeleteLines([FromBody] DeskLineDelete request, CancellationToken cancellationToken) =>
+        Run(async () =>
+        {
+            await _archive.DeleteLinesAsync(request, cancellationToken);
+            return new { ok = true };
+        });
+
     [HttpGet("ips")]
     public Task<IActionResult> Ips([FromQuery] string? @operator, [FromQuery] string? network, CancellationToken cancellationToken) =>
         Run(() => _archive.ListIpsAsync(@operator, network, cancellationToken));

@@ -19,4 +19,5 @@ public interface IAmcoLogsStore
     Task<DeviceIpImportResult> ImportDeviceIpsAsync(IReadOnlyList<DeviceIpMapping> mappings, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<InvestigationDevice>> ListInvestigationDevicesAsync(Guid batchId, CancellationToken cancellationToken = default);
     Task UpdateInvestigationDeviceAsync(InvestigationDevice device,CancellationToken cancellationToken = default);
+    Task DeleteImportAsync(Guid batchId, CancellationToken cancellationToken = default);
 }

@@ -41,12 +41,12 @@ button, input {
 
 .topbar {
   grid-column: 1 / -1;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
+  display: grid;
+  grid-template-columns: var(--rail-width) minmax(0, 1fr);
+  align-items: stretch;
+  gap: 0;
   min-width: 0;
-  padding: 10px 16px;
+  padding: 0;
   background: linear-gradient(180deg, #153049 0%, #11263c 48%, #0e2034 100%);
   color: var(--rail-text);
 }
@@ -54,9 +54,12 @@ button, input {
 .topbar-side {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 12px;
-  margin-left: auto;
-  flex: 0 0 auto;
+  margin: 0;
+  padding: 10px 20px;
+  min-width: 0;
+  border-right: 1px solid rgba(228, 223, 211, 0.34);
 }
 
 .rail {
@@ -76,14 +79,15 @@ button, input {
 .brand {
   display: flex;
   align-items: center;
+  justify-self: start;
+  align-self: center;
   width: auto;
   margin: 0;
-  padding: 0;
+  padding: 10px 20px;
   border: 0;
   background: transparent;
   color: inherit;
   cursor: pointer;
-  flex: 0 0 auto;
 }
 
 .brand-logo {
@@ -134,9 +138,9 @@ button, input {
   align-items: center;
   width: 100%;
   padding: 6px 8px;
-  border: 1px solid #1e3348;
-  border-radius: var(--radius-sm);
-  background: linear-gradient(180deg, #183248 0%, #142a3e 100%);
+  border: 1px solid #1a2c40;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #121c2c 0%, #101a28 100%);
   color: inherit;
   text-align: left;
   cursor: pointer;
@@ -156,14 +160,14 @@ button, input {
   cursor: default;
 }
 
-.pipeline li[data-step="1"] .pipeline-btn { background: linear-gradient(180deg, #14283c 0%, #101e2c 100%); }
-.pipeline li[data-step="2"] .pipeline-btn { background: linear-gradient(180deg, #173044 0%, #122636 100%); }
-.pipeline li[data-step="3"] .pipeline-btn { background: linear-gradient(180deg, #1a384e 0%, #142c3e 100%); }
-.pipeline li[data-step="4"] .pipeline-btn { background: linear-gradient(180deg, #1d4158 0%, #163246 100%); }
-.pipeline li[data-step="5"] .pipeline-btn { background: linear-gradient(180deg, #214a64 0%, #18384e 100%); }
+.pipeline li[data-step="1"] .pipeline-btn { background: linear-gradient(180deg, #101a28 0%, #0e1824 100%); }
+.pipeline li[data-step="2"] .pipeline-btn { background: linear-gradient(180deg, #111c2a 0%, #0f1a26 100%); }
+.pipeline li[data-step="3"] .pipeline-btn { background: linear-gradient(180deg, #121e2c 0%, #101c28 100%); }
+.pipeline li[data-step="4"] .pipeline-btn { background: linear-gradient(180deg, #13202e 0%, #111e2a 100%); }
+.pipeline li[data-step="5"] .pipeline-btn { background: linear-gradient(180deg, #142230 0%, #12202c 100%); }
 
 .pipeline li.done .pipeline-btn {
-  background: linear-gradient(180deg, #1d5278 0%, #163f5e 100%);
+  background: linear-gradient(180deg, #16384e 0%, #143448 100%);
 }
 
 .pipeline li.done .step {
@@ -358,8 +362,8 @@ button, input {
 .step {
   width: 28px;
   height: 28px;
-  border: 1px solid #3d6ea8;
-  border-radius: 7px;
+  border: 1px solid #2a4a68;
+  border-radius: 2px;
   display: grid;
   place-items: center;
   font-family: "IBM Plex Mono", monospace;
@@ -368,9 +372,9 @@ button, input {
 }
 
 .pipeline li.active .pipeline-btn {
-  border-color: var(--copper);
-  background: linear-gradient(180deg, #2a6a9a 0%, #1b4d74 100%);
-  box-shadow: 0 0 0 1px rgba(31, 78, 134, 0.45), 0 8px 18px rgba(0, 0, 0, 0.22);
+  border-color: #24557a;
+  background: linear-gradient(180deg, #1a4666 0%, #183f5c 100%);
+  box-shadow: 0 0 0 1px rgba(20, 48, 74, 0.4), 0 6px 14px rgba(0, 0, 0, 0.18);
 }
 
 .pipeline li.active .step {
@@ -570,9 +574,10 @@ button, input {
   font-family: "Josefin Sans", Futura, "Trebuchet MS", sans-serif;
   font-weight: 700;
   font-size: 20px;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.12em;
   line-height: 1;
   color: #f3f7fb;
+  -webkit-text-stroke: 0.7px #f3f7fb;
 }
 
 .app-mark small {
@@ -1337,6 +1342,15 @@ textarea {
 
     .topbar {
         grid-area: topbar;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 10px 16px;
+    }
+
+    .topbar-side {
+        border-right: 0;
+        padding: 0;
     }
 
     .brand {

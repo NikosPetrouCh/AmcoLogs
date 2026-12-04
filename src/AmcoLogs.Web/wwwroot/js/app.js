@@ -65,6 +65,32 @@ dbBody.addEventListener("click", (event) => {
     continueDeskDevice(continueDevice.dataset.deskContinue, continueDevice.dataset.deskDevice, continueDevice.dataset.deskDay);
     return;
   }
+  const investigate = event.target.closest("[data-desk-investigate]");
+  if (investigate) {
+    investigateDeskSelection();
+    return;
+  }
+  const editDevice = event.target.closest("[data-desk-edit]");
+  if (editDevice) {
+    deskEditKey = deskEditKey === editDevice.dataset.deskEdit ? null : editDevice.dataset.deskEdit;
+    renderDatabase();
+    return;
+  }
+  const deleteDevice = event.target.closest("[data-desk-delete-device]");
+  if (deleteDevice) {
+    deleteDeskDevice(deleteDevice.dataset.deskDeleteDevice);
+    return;
+  }
+  const deleteCase = event.target.closest("[data-desk-delete-case]");
+  if (deleteCase) {
+    deleteDeskCase(deleteCase.dataset.deskDeleteCase, deleteCase.dataset.deskFile || "");
+    return;
+  }
+  const deleteBatch = event.target.closest("[data-delete-batch]");
+  if (deleteBatch) {
+    deleteLegacyBatch(deleteBatch.dataset.deleteBatch, deleteBatch.dataset.deskFile || "");
+    return;
+  }
   const up = event.target.closest("[data-desk-up]");
   if (up) {
     if (currentView === "ips") {
@@ -157,6 +183,14 @@ dbBody.addEventListener("click", (event) => {
 });
 dbBody.addEventListener("change", (event) => {
   const target = event.target;
+  if (target.dataset.deskPick) {
+    if (target.checked) {
+      deskPick.add(target.dataset.deskPick);
+    } else {
+      deskPick.delete(target.dataset.deskPick);
+    }
+    return;
+  }
   if (target.dataset.caseDate) {
     const iso = isoFromDisplay(target.value);
     const note = document.querySelector("#desk-date-status");
@@ -347,6 +381,10 @@ let findingsDeviceIds = null;
 let generalDay = null;
 let generalBatchId = null;
 let deskCaseFocus = null;
+let deskPick = new Set();
+let deskVisibleLines = [];
+let deskEditKey = null;
+let lastExcelFile = null;
 let deskResultLines = null;
 let currentBatchId = null;
 let investigationDevices = [];
@@ -443,11 +481,12 @@ async function loadInvestigationDevices() {
     return await response.json();
 }
 
-async function uploadExcel(file) {
+async function uploadExcel(file, replace = false) {
+  lastExcelFile = file;
   setStatus("Διάβασμα " + file.name + "...");
   const body = new FormData();
   body.append("file", file);
-  const response = await fetch("/api/imports/excel?persist=true", {
+  const response = await fetch(`/api/imports/excel?persist=true${replace ? "&replace=true" : ""}`, {
     method: "POST",
     body
   });
@@ -504,6 +543,13 @@ async function renderImport(payload) {
   });
 
   paintFileSummary();
+  if (payload.alreadyStored && lastExcelFile) {
+    summary.insertAdjacentHTML("beforeend", `
+      <div class="actions">
+        <button type="button" class="primary" id="replace-excel">${t("Αντικατάσταση του προηγούμενου")}</button>
+      </div>`);
+    document.querySelector("#replace-excel")?.addEventListener("click", () => uploadExcel(lastExcelFile, true));
+  }
 
   if (importProfile === "OASA") {
     renderOasaScreen();
@@ -1687,7 +1733,7 @@ async function patchDeskCase(id, fields) {
 }
 
 async function patchDeskLine(id, fields) {
-  await deskFetch(`/api/desk/lines/${id}`, {
+  return await deskFetch(`/api/desk/lines/${id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(deskScopeBody(fields))
@@ -2185,8 +2231,8 @@ async function renderExcelArchive(token = deskRenderToken) {
     <p class="hint">${casesResult.error || linesResult.error || (deskResultLines
       ? t("Τα αποτελέσματα της συσκευής. Η επεξεργασία έχει κλείσει.")
       : generalMode === "exceptions"
-      ? t("Κάθε Excel γράφεται μία φορά. Η ημερομηνία είναι dd/mm/yyyy και διορθώνεται αν το αρχείο δεν την έδωσε.")
-      : t("Κάθε συσκευή έχει μία διερεύνηση ανά ημέρα. Αν λείπει βήμα, η συνέχεια ανοίγει από εκεί."))}</p>
+      ? t("Κάθε Excel φαίνεται εδώ. Μπορείς να το αντικαταστήσεις με νέο ανέβασμα ή να το διαγράψεις. Μέσα στο αρχείο διαλέγεις συσκευές για διερεύνηση.")
+      : t("Διάλεξε μία ή περισσότερες συσκευές. Τα στοιχεία διορθώνονται και μια συσκευή διαγράφεται από εδώ."))}</p>
     ${generalMode === "devices" ? (Array.isArray(progressResult.payload) ? progressResult.payload : []).filter((row) => row.findingsReady && !row.errorReported).map((row) => `
       <form class="catalog-form" onsubmit="return saveOtherError(event, '${escapeHtml(row.serviceAccountId)}')">
         <p class="hint">${escapeHtml(row.serviceAccountId)} · ${t("Έχει πόρισμα και δεν έχει error report.")}</p>
@@ -2225,7 +2271,10 @@ function renderDeskFiles(cases) {
               <td>${item.yesCount}</td>
               <td>${item.noCount}</td>
               <td>${escapeHtml(statusText(item.investigationStatus))}</td>
-              <td><button type="button" data-desk-open="${item.id}">${t("Συσκευές")}</button></td>
+              <td>
+                <button type="button" data-desk-open="${item.id}">${t("Συσκευές")}</button>
+                <button type="button" data-desk-delete-case="${item.id}" data-desk-file="${escapeHtml(item.fileName || "")}">${t("Διαγραφή")}</button>
+              </td>
             </tr>`).join("")}
         </tbody>
       </table>
@@ -2234,6 +2283,7 @@ function renderDeskFiles(cases) {
 }
 
 function renderInvestigationList(lines, fromExcel) {
+  deskVisibleLines = lines;
   const byDevice = new Map();
   investigationGroups(lines).forEach((group) => {
     const id = group[0].serviceAccountId || "—";
@@ -2245,34 +2295,270 @@ function renderInvestigationList(lines, fromExcel) {
   if (!byDevice.size) {
     return `<p class="hint">${fromExcel ? t("Αυτό το Excel δεν έχει συσκευές.") : `Καμία συσκευή ακόμη μέσα στο ${scopePlace()}.`}</p>${close}`;
   }
-  return `${[...byDevice.entries()].map(([id, days]) => {
-    const sample = days[0][0];
+  const rows = [...byDevice.entries()].map(([id, days]) => {
     const station = days.flat().find((line) => line.stationName)?.stationName;
     const terminal = days.flat().find((line) => line.terminalCode)?.terminalCode;
+    const editing = days.some((group) => deskLineKey(group[0]) === deskEditKey);
     return `
-    <details>
+    <details${editing ? " open" : ""}>
       <summary class="mono">${escapeHtml(id)}${deviceIsComplete(id) ? ` · ${t("Ολοκληρώθηκε")}` : ""}${deskOperator === "OASA" ? ` · ${escapeHtml(station || "χωρίς σταθμό")}${terminal ? ` · τερματικό ${escapeHtml(terminal)}` : ""}` : ""} ${progressBoxes(id)}</summary>
       <div class="table-wrap desk-table">
         <table>
-          <thead><tr><th>Ημερομηνία</th>${deskOperator === "OASA" ? "<th>Τερματικό</th><th>Σταθμός</th>" : ""}<th>Προέλευση</th><th>Συναλλαγές</th><th>Συμπέρασμα</th><th></th></tr></thead>
+          <thead><tr><th></th><th>Ημερομηνία</th>${deskOperator === "OASA" ? "<th>Τερματικό</th><th>Σταθμός</th>" : ""}<th>Προέλευση</th><th>Συναλλαγές</th><th>Συμπέρασμα</th><th></th></tr></thead>
           <tbody>
             ${days.map((group) => {
               const line = group[0];
+              const key = deskLineKey(line);
               return `
               <tr>
+                <td><input type="checkbox" data-desk-pick="${escapeHtml(key)}" ${deskPick.has(key) ? "checked" : ""}></td>
                 <td>${escapeHtml(formatFileDay(lineDay(line)))}</td>
                 ${deskOperator === "OASA" ? `<td>${escapeHtml(line.terminalCode || "")}</td><td>${escapeHtml(line.stationName || "")}</td>` : ""}
                 <td>${escapeHtml(line.origin === "device" ? t("συσκευή") : (line.fileName || "excel"))}</td>
                 <td>${group.length}</td>
                 <td>${escapeHtml(line.conclusion || "—")}</td>
-                <td>${deskDeviceAction(line)}</td>
-              </tr>`;
+                <td>${deskDeviceAction(line)} <button type="button" data-desk-edit="${escapeHtml(key)}">${t("Επεξεργασία")}</button> <button type="button" data-desk-delete-device="${escapeHtml(key)}">${t("Διαγραφή")}</button></td>
+              </tr>
+              ${deskEditKey === key ? `<tr><td colspan="8">${renderDeskEdit(group)}</td></tr>` : ""}`;
             }).join("")}
           </tbody>
         </table>
       </div>
     </details>`;
-  }).join("")}${close}`;
+  }).join("");
+  return `
+    <div class="actions">
+      <button type="button" class="primary" data-desk-investigate="1">${t("Διερεύνηση επιλεγμένων")}</button>
+    </div>
+    <p id="desk-pick-status" class="hint"></p>
+    ${rows}${close}`;
+}
+
+function deskLineKey(line) {
+  return `${line.caseId}\u001f${line.serviceAccountId || ""}\u001f${lineDay(line)}`;
+}
+
+function linesForDeskKey(key) {
+  return deskVisibleLines.filter((line) => deskLineKey(line) === key);
+}
+
+function clockPart(value) {
+  const match = String(value || "").match(/T(\d{2}):(\d{2})/);
+  if (!match || (match[1] === "00" && match[2] === "00")) {
+    return "";
+  }
+  return `${match[1]}:${match[2]}`;
+}
+
+function renderDeskEdit(group) {
+  const line = group[0];
+  const key = deskLineKey(line);
+  const oasa = deskOperator === "OASA";
+  return `
+    <form class="catalog-form" data-desk-edit-form="${escapeHtml(key)}" onsubmit="return saveDeskDeviceEdit(event)">
+      <label>CTVM <input name="serviceAccountId" value="${escapeHtml(line.serviceAccountId || "")}" required></label>
+      ${oasa ? `
+        <label>${t("Τερματικό")} <input name="terminalCode" value="${escapeHtml(line.terminalCode || "")}"></label>
+        <label>${t("Σταθμός")} <input name="stationName" value="${escapeHtml(line.stationName || "")}"></label>
+      ` : ""}
+      ${group.map((item) => `
+        <label>${t("Ημερομηνία")} <input class="day-input" name="day-${item.id}" value="${escapeHtml(item.transactionDate || item.fileDate ? formatFileDay(lineDay(item)) : "")}" placeholder="dd/mm/yyyy"></label>
+        <label>${t("Ώρα")} <input name="clock-${item.id}" value="${escapeHtml(clockPart(item.transactionDate))}" placeholder="08:23"></label>
+        <label>Transaction ID <input name="transaction-${item.id}" value="${escapeHtml(item.transactionId || "")}"></label>
+        <label>${t("Ποσό")} <input name="amount-${item.id}" inputmode="decimal" value="${item.amount ?? ""}"></label>
+        <label>${t("Κωδικός")} <input name="code-${item.id}" value="${escapeHtml(item.resultCode || "")}"></label>
+        <label>${t("Απόφαση")}
+          <select name="decision-${item.id}">
+            <option value="" ${item.decision ? "" : "selected"}>${t("Εκκρεμεί")}</option>
+            <option value="YES" ${item.decision === "YES" ? "selected" : ""}>YES</option>
+            <option value="NO" ${item.decision === "NO" ? "selected" : ""}>NO</option>
+          </select>
+        </label>
+      `).join("")}
+      <button type="submit">${t("Αποθήκευση")}</button>
+      <p class="hint" data-edit-status></p>
+    </form>`;
+}
+
+function lineStamp(day, clock) {
+  if (!day) {
+    return null;
+  }
+  const time = /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(clock || "") ? clock : "00:00";
+  return `${day}T${time}:00`;
+}
+
+async function saveDeskDeviceEdit(event) {
+  event.preventDefault();
+  const form = event.target;
+  const key = form.dataset.deskEditForm;
+  const group = linesForDeskKey(key);
+  const status = form.querySelector("[data-edit-status]");
+  const serviceAccountId = String(new FormData(form).get("serviceAccountId") || "").trim().toUpperCase();
+  if (!/^CTVM\d{8}$/.test(serviceAccountId)) {
+    if (status) {
+      status.textContent = t("Το CTVM πρέπει να είναι CTVM και 8 ψηφία.");
+    }
+    return false;
+  }
+  const data = new FormData(form);
+  const hasPlace = Boolean(form.querySelector("[name=terminalCode]"));
+  const terminal = hasPlace ? String(data.get("terminalCode") || "").trim() : "";
+  const station = hasPlace ? String(data.get("stationName") || "").trim() : "";
+  for (const line of group) {
+    const day = isoFromDisplay(data.get(`day-${line.id}`));
+    const clock = String(data.get(`clock-${line.id}`) || "").trim();
+    if (String(data.get(`day-${line.id}`) || "").trim() && !day) {
+      if (status) {
+        status.textContent = t("Γράψε την ημερομηνία ως dd/mm/yyyy.");
+      }
+      return false;
+    }
+    if (clock && !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(clock)) {
+      if (status) {
+        status.textContent = t("Η ώρα της συναλλαγής γράφεται 08:23.");
+      }
+      return false;
+    }
+    const amountText = String(data.get(`amount-${line.id}`) || "").trim().replace(",", ".");
+    const amount = amountText === "" ? null : Number(amountText);
+    if (amountText !== "" && Number.isNaN(amount)) {
+      if (status) {
+        status.textContent = t("Το ποσό δεν διαβάζεται.");
+      }
+      return false;
+    }
+    const result = await patchDeskLine(line.id, {
+      hasServiceAccountId: true,
+      serviceAccountId,
+      ...(hasPlace ? { hasTerminalCode: true, terminalCode: terminal, hasStationName: true, stationName: station } : {}),
+      hasTransactionDate: true,
+      transactionDate: lineStamp(day, clock),
+      hasTransactionId: true,
+      transactionId: String(data.get(`transaction-${line.id}`) || "").trim(),
+      hasAmount: true,
+      amount,
+      hasResultCode: true,
+      resultCode: String(data.get(`code-${line.id}`) || "").trim(),
+      hasDecision: true,
+      decision: String(data.get(`decision-${line.id}`) || "")
+    });
+    if (result.error) {
+      if (status) {
+        status.textContent = result.error;
+      }
+      return false;
+    }
+  }
+  deskEditKey = null;
+  const renamed = serviceAccountId !== (group[0]?.serviceAccountId || "");
+  if (renamed && deskPick.has(key)) {
+    deskPick.delete(key);
+  }
+  renderDatabase();
+  return false;
+}
+
+async function investigateDeskSelection() {
+  const chosen = deskVisibleLines.filter((line) => deskPick.has(deskLineKey(line)));
+  const note = document.querySelector("#desk-pick-status");
+  if (!chosen.length) {
+    if (note) {
+      note.textContent = t("Τσέκαρε τις συσκευές που θα διερευνηθούν μαζί.");
+    }
+    return;
+  }
+  const accounts = [...new Set(chosen.map((line) => line.serviceAccountId).filter(Boolean))];
+  activeCaseId = chosen[0].caseId;
+  activeCaseLines = chosen;
+  fileName = chosen[0].fileName || accounts.join(", ");
+  importProfile = deskOperator === "OASA" ? "OASA" : "OSETH";
+  entryOperator = deskOperator || "OSETH";
+  entryNetwork = deskOperator === "OASA" ? deskNetwork : null;
+  importedRows = chosen.map((line) => ({
+    rowNumber: line.rowNumber,
+    mobility: classifyMobility(line.serviceAccountId),
+    disposition: line.decision === "YES" ? "AutomaticYes" : "NeedsIp",
+    decision: line.decision === "YES" || line.decision === "NO" ? line.decision : null,
+    screenReason: line.faultType || "Από το General.",
+    operator: entryOperator,
+    oasaTerminal: line.terminalCode || null,
+    stationName: line.stationName || null,
+    immediate: {
+      serviceAccountId: line.serviceAccountId,
+      amount: line.amount,
+      eticketTransactionResult: line.resultCode,
+      transactionId: line.transactionId,
+      transactionDate: line.transactionDate,
+      rrn: null
+    }
+  }));
+  refreshDevices();
+  batchMode = true;
+  batchSelection = new Set(accounts);
+  deviceWorkflowActive = false;
+  selectedServiceAccountId = null;
+  selectedInvestigationDeviceId = null;
+  const progressResult = await deskFetch(`/api/desk/progress?${deskQuery()}`);
+  if (Array.isArray(progressResult.payload)) {
+    progressResult.payload.forEach(applyStoredProgress);
+  }
+  currentView = "flow";
+  reachedIps = false;
+  reachedLogs = false;
+  reachedDiagnosis = false;
+  reportReady = false;
+  await goToStep(2);
+}
+
+async function deleteDeskDevice(key) {
+  const group = linesForDeskKey(key);
+  const name = group[0]?.serviceAccountId || "";
+  if (!group.length || !window.confirm(`${t("Να διαγραφεί η συσκευή")} ${name};`)) {
+    return;
+  }
+  const result = await deskFetch("/api/desk/lines/delete", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(deskScopeBody({ ids: group.map((line) => line.id) }))
+  });
+  if (result.error) {
+    const note = document.querySelector("#desk-pick-status");
+    if (note) {
+      note.textContent = result.error;
+    }
+    return;
+  }
+  deskPick.delete(key);
+  if (deskEditKey === key) {
+    deskEditKey = null;
+  }
+  renderDatabase();
+}
+
+async function deleteDeskCase(id, name) {
+  if (!window.confirm(`${t("Να διαγραφεί το αρχείο")} ${name || ""}`.trim() + ";")) {
+    return;
+  }
+  const result = await deskFetch(`/api/desk/cases/${id}?${deskQuery()}`, { method: "DELETE" });
+  if (result.error) {
+    return;
+  }
+  if (deskCaseFocus === id) {
+    deskCaseFocus = null;
+  }
+  deskPick = new Set([...deskPick].filter((key) => !key.startsWith(`${id}\u001f`)));
+  renderDatabase();
+}
+
+async function deleteLegacyBatch(id, name) {
+  if (!window.confirm(`${t("Να διαγραφεί το αρχείο")} ${name || ""}`.trim() + ";")) {
+    return;
+  }
+  const result = await deskFetch(`/api/imports/${id}`, { method: "DELETE" });
+  if (!result.error) {
+    renderDatabase();
+  }
 }
 
 function deskDeviceAction(line) {
@@ -2325,7 +2611,10 @@ function renderLegacyFiles(batches) {
               <td>${file.yesCount}</td>
               <td>${file.noCount}</td>
               <td>${file.pendingCount}</td>
-              <td><button type="button" data-resume-batch="${escapeHtml(file.batchId)}">${t("Άνοιγμα")}</button></td>
+              <td>
+                <button type="button" data-resume-batch="${escapeHtml(file.batchId)}">${t("Άνοιγμα")}</button>
+                <button type="button" data-delete-batch="${escapeHtml(file.batchId)}" data-desk-file="${escapeHtml(file.title || file.fileName || "")}">${t("Διαγραφή")}</button>
+              </td>
             </tr>`).join("")}
         </tbody>
       </table>
@@ -2965,17 +3254,20 @@ function applyDownloadStatus(status) {
       );
 
       if (investigationDevice && ["downloaded", "error"].includes(result.status)) {
+          const nextStep = result.status === "downloaded" ? "finding" : "logs";
+          const signature = result.status + "|" + nextStep;
           investigationDevice.logsStatus = result.status;
-          investigationDevice.currentStep =
-              result.status === "downloaded" ? "finding" : "logs";
-
-          fetch(`/api/devices/investigation/${investigationDevice.id}`, {
-              method: "PUT",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(investigationDevice)
-          }).catch((error) => {
-              console.error("Αποτυχία αποθήκευσης κατάστασης Logs:", error);
-          });
+          investigationDevice.currentStep = nextStep;
+          if (investigationDevice.logsSaved !== signature) {
+            investigationDevice.logsSaved = signature;
+            fetch(`/api/devices/investigation/${investigationDevice.id}`, {
+                method: "PUT",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(investigationDevice)
+            }).catch((error) => {
+                console.error("Αποτυχία αποθήκευσης κατάστασης Logs:", error);
+            });
+          }
       }
   }
   document.querySelectorAll(".dl-row").forEach((row) => {
@@ -2993,9 +3285,9 @@ function applyDownloadStatus(status) {
   }
   if (!status.running) {
     renderPipeline();
-    const next = document.querySelector("#to-process");
+    const next = document.querySelector("#to-diagnosis");
     if (next) {
-      next.disabled = false;
+      next.disabled = !logsOnHand();
     }
   }
 }

@@ -25,6 +25,7 @@ public sealed class ImportsController : ControllerBase
     public async Task<ActionResult<ExcelImportResponse>> Upload(
         IFormFile? file,
         [FromQuery] bool persist = true,
+        [FromQuery] bool replace = false,
         CancellationToken cancellationToken = default)
     {
         if (file is null || file.Length == 0)
@@ -45,6 +46,7 @@ public sealed class ImportsController : ControllerBase
 
         SavedExcelImport? saved = null;
         string? persistMessage = null;
+        var alreadyStored = false;
         if (persist)
         {
             var status = await _store.GetStatusAsync(cancellationToken);
@@ -59,8 +61,9 @@ public sealed class ImportsController : ControllerBase
                 {
                     try
                     {
-                        var stored = await _desk.SaveExcelCaseAsync("OSETH", null, screened, cancellationToken);
-                        persistMessage = stored?.AlreadyStored == true
+                        var stored = await _desk.SaveExcelCaseAsync("OSETH", null, screened, replace, cancellationToken);
+                        alreadyStored = stored?.AlreadyStored == true;
+                        persistMessage = alreadyStored
                             ? "Αυτό το Excel υπάρχει ήδη στο General OSETH."
                             : "Γράφτηκε και στο General OSETH.";
                     }
@@ -73,8 +76,9 @@ public sealed class ImportsController : ControllerBase
                 {
                     try
                     {
-                        var stored = await _desk.SaveExcelCaseAsync("OASA", "METRO", screened, cancellationToken);
-                        persistMessage = stored?.AlreadyStored == true
+                        var stored = await _desk.SaveExcelCaseAsync("OASA", "METRO", screened, replace, cancellationToken);
+                        alreadyStored = stored?.AlreadyStored == true;
+                        persistMessage = alreadyStored
                             ? "Αυτό το Excel υπάρχει ήδη στο General ΟΑΣΑ METRO."
                             : "Γράφτηκε και στο General ΟΑΣΑ METRO.";
                     }
@@ -82,6 +86,12 @@ public sealed class ImportsController : ControllerBase
                     {
                         persistMessage = exception.Message;
                     }
+                }
+
+                if (alreadyStored && saved is not null)
+                {
+                    await _store.DeleteImportAsync(saved.BatchId, cancellationToken);
+                    saved = null;
                 }
             }
         }
@@ -91,6 +101,7 @@ public sealed class ImportsController : ControllerBase
             Import = screened,
             Saved = saved,
             PersistMessage = persistMessage,
+            AlreadyStored = alreadyStored,
             NeedsNetwork = screened.Profile == ExcelImportResult.OasaProfile
         });
     }
@@ -99,6 +110,20 @@ public sealed class ImportsController : ControllerBase
     public async Task<ActionResult<IReadOnlyList<StoredExcelRow>>> Rows(CancellationToken cancellationToken)
     {
         return Ok(await _store.ListAllExcelRowsAsync(2000, cancellationToken));
+    }
+
+    [HttpDelete("{id:guid}")]
+    public async Task<IActionResult> Delete(Guid id, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _store.DeleteImportAsync(id, cancellationToken);
+            return Ok(new { ok = true });
+        }
+        catch (InvalidOperationException exception)
+        {
+            return Conflict(new { message = exception.Message });
+        }
     }
 
     [HttpGet("{id:guid}/rows")]
@@ -119,5 +144,6 @@ public sealed class ExcelImportResponse
     public required ExcelImportResult Import { get; init; }
     public SavedExcelImport? Saved { get; init; }
     public string? PersistMessage { get; init; }
+    public bool AlreadyStored { get; init; }
     public bool NeedsNetwork { get; init; }
 }

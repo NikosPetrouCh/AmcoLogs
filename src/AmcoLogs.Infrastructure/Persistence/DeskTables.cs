@@ -4,6 +4,9 @@ namespace AmcoLogs.Infrastructure.Persistence;
 
 public static class DeskTables
 {
+    private static readonly SemaphoreSlim ApplyGate = new(1, 1);
+    private static int _applied;
+
     public static readonly string[] Scopes = ["oseth", "oasa_tram", "oasa_metro"];
 
     public static readonly (string Code, string Label, int Sort)[] ErrorKinds =
@@ -143,18 +146,43 @@ public static class DeskTables
         }
     }
 
+    public static void ResetApplied()
+    {
+        Volatile.Write(ref _applied, 0);
+    }
+
     public static async Task ApplyAsync(MySqlConnection connection, CancellationToken cancellationToken)
     {
-        foreach (var sql in CreateStatements().Concat(AlterStatements()).Concat(SeedStatements()))
+        if (Volatile.Read(ref _applied) == 1)
         {
-            try
+            return;
+        }
+
+        await ApplyGate.WaitAsync(cancellationToken);
+        try
+        {
+            if (_applied == 1)
             {
-                await using var command = new MySqlCommand(sql, connection);
-                await command.ExecuteNonQueryAsync(cancellationToken);
+                return;
             }
-            catch (MySqlException exception) when (exception.Number == 1060)
+
+            foreach (var sql in CreateStatements().Concat(AlterStatements()).Concat(SeedStatements()))
             {
+                try
+                {
+                    await using var command = new MySqlCommand(sql, connection);
+                    await command.ExecuteNonQueryAsync(cancellationToken);
+                }
+                catch (MySqlException exception) when (exception.Number == 1060)
+                {
+                }
             }
+
+            Volatile.Write(ref _applied, 1);
+        }
+        finally
+        {
+            ApplyGate.Release();
         }
     }
 

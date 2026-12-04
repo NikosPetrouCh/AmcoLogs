@@ -2,6 +2,7 @@ using AmcoLogs.Core.Device;
 using AmcoLogs.Core.Persistence;
 using AmcoLogs.Infrastructure.Device;
 using Microsoft.AspNetCore.Mvc;
+using MySqlConnector;
 namespace AmcoLogs.Web.Controllers;
 
 [ApiController]
@@ -51,9 +52,18 @@ public sealed class DevicesController : ControllerBase
             return BadRequest(new { message = "Device ID mismatch." });
         }
 
-        await _store.UpdateInvestigationDeviceAsync(
-            device,
-            cancellationToken);
+        try
+        {
+            await _store.UpdateInvestigationDeviceAsync(device, cancellationToken);
+        }
+        catch (MySqlException exception)
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = exception.Message });
+        }
+        catch (InvalidOperationException exception)
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = exception.Message });
+        }
 
         return Ok(new { ok = true });
     }

@@ -22,10 +22,15 @@ public sealed class MySqlDeskArchive
         var yes = lines.Count(line => string.Equals(line.Decision, "YES", StringComparison.OrdinalIgnoreCase));
         var no = lines.Count(line => string.Equals(line.Decision, "NO", StringComparison.OrdinalIgnoreCase));
         var existing = await FindStoredCaseAsync(draft, cancellationToken);
-        if (existing is not null)
+        if (existing is not null && !draft.Replace)
         {
             existing.AlreadyStored = true;
             return existing;
+        }
+
+        if (existing is not null)
+        {
+            await DeleteCaseAsync(existing.Id, draft.Operator, draft.Network, cancellationToken);
         }
 
         var id = Guid.NewGuid();
@@ -106,7 +111,7 @@ public sealed class MySqlDeskArchive
         };
     }
 
-    public async Task<DeskCaseSummary?> SaveExcelCaseAsync(string operatorName, string? network, ExcelImportResult import, CancellationToken cancellationToken = default)
+    public async Task<DeskCaseSummary?> SaveExcelCaseAsync(string operatorName, string? network, ExcelImportResult import, bool replace, CancellationToken cancellationToken = default)
     {
         var lines = import.Rows
             .Where(row => row.Disposition is RowDisposition.AutomaticYes or RowDisposition.NeedsIp)
@@ -141,6 +146,7 @@ public sealed class MySqlDeskArchive
             Origin = "excel",
             FileName = import.FileName,
             FileDate = title.FileDate ?? (dates.Count > 0 ? dates.Min() : null),
+            Replace = replace,
             Lines = lines
         }, cancellationToken);
     }
@@ -270,6 +276,57 @@ public sealed class MySqlDeskArchive
             command.Parameters.AddWithValue("@status", NormalizeStatus(patch.InvestigationStatus));
         }
 
+        if (patch.HasServiceAccountId)
+        {
+            sets.Add("service_account_id = @serviceAccountId");
+            command.Parameters.AddWithValue("@serviceAccountId", (object?)NullIfEmpty(patch.ServiceAccountId) ?? DBNull.Value);
+        }
+
+        if (patch.HasTerminalCode)
+        {
+            sets.Add("terminal_code = @terminal");
+            command.Parameters.AddWithValue("@terminal", (object?)NullIfEmpty(patch.TerminalCode) ?? DBNull.Value);
+        }
+
+        if (patch.HasStationName)
+        {
+            sets.Add("station_name = @station");
+            command.Parameters.AddWithValue("@station", (object?)NullIfEmpty(patch.StationName) ?? DBNull.Value);
+        }
+
+        if (patch.HasTransactionId)
+        {
+            sets.Add("transaction_id = @transactionId");
+            command.Parameters.AddWithValue("@transactionId", (object?)NullIfEmpty(patch.TransactionId) ?? DBNull.Value);
+        }
+
+        if (patch.HasTransactionDate)
+        {
+            sets.Add("transaction_date = @transactionDate");
+            command.Parameters.AddWithValue("@transactionDate", (object?)patch.TransactionDate ?? DBNull.Value);
+        }
+
+        if (patch.HasAmount)
+        {
+            sets.Add("amount = @amount");
+            command.Parameters.AddWithValue("@amount", (object?)patch.Amount ?? DBNull.Value);
+        }
+
+        if (patch.HasResultCode)
+        {
+            sets.Add("result_code = @resultCode");
+            command.Parameters.AddWithValue("@resultCode", (object?)ResultCode(patch.ResultCode) ?? DBNull.Value);
+        }
+
+        if (patch.HasDecision)
+        {
+            sets.Add("decision = @decision");
+            sets.Add("conclusion = @lineConclusion");
+            var decision = NormalizeDecision(patch.Decision);
+            command.Parameters.AddWithValue("@decision", (object?)decision ?? DBNull.Value);
+            command.Parameters.AddWithValue("@lineConclusion", (object?)decision ?? DBNull.Value);
+        }
+
         if (sets.Count == 0)
         {
             return;
@@ -278,6 +335,10 @@ public sealed class MySqlDeskArchive
         command.CommandText = $"UPDATE desk_case_line_{scope} SET {string.Join(", ", sets)} WHERE id = @id;";
         command.Parameters.AddWithValue("@id", id.ToString());
         var updated = await command.ExecuteNonQueryAsync(cancellationToken);
+        if (updated > 0)
+        {
+            await RefreshCaseCountsAsync(connection, scope, id, cancellationToken);
+        }
         if (updated > 0 && patch.LogsDownloaded == true)
         {
             await using var mark = new MySqlCommand(
@@ -289,6 +350,110 @@ public sealed class MySqlDeskArchive
             mark.Parameters.AddWithValue("@id", id.ToString());
             await mark.ExecuteNonQueryAsync(cancellationToken);
         }
+    }
+
+    public async Task DeleteCaseAsync(Guid id, string? operatorName, string? network, CancellationToken cancellationToken = default)
+    {
+        var scope = DeskScope.TableKey(operatorName, network);
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var command = new MySqlCommand($"DELETE FROM desk_case_{scope} WHERE id = @id;", connection);
+        command.Parameters.AddWithValue("@id", id.ToString());
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    public async Task DeleteLinesAsync(DeskLineDelete request, CancellationToken cancellationToken = default)
+    {
+        var ids = (request.Ids ?? []).Where(id => id != Guid.Empty).Distinct().ToList();
+        if (ids.Count == 0)
+        {
+            throw new InvalidOperationException("Δεν επιλέχθηκε γραμμή.");
+        }
+
+        var scope = DeskScope.TableKey(request.Operator, request.Network);
+        await using var connection = await OpenAsync(cancellationToken);
+        var caseIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var id in ids)
+        {
+            await using var lookup = new MySqlCommand($"SELECT case_id FROM desk_case_line_{scope} WHERE id = @id;", connection);
+            lookup.Parameters.AddWithValue("@id", id.ToString());
+            var caseId = Convert.ToString(await lookup.ExecuteScalarAsync(cancellationToken));
+            if (!string.IsNullOrWhiteSpace(caseId))
+            {
+                caseIds.Add(caseId);
+            }
+
+            await using var delete = new MySqlCommand($"DELETE FROM desk_case_line_{scope} WHERE id = @id;", connection);
+            delete.Parameters.AddWithValue("@id", id.ToString());
+            await delete.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        foreach (var caseId in caseIds)
+        {
+            await using var remaining = new MySqlCommand($"SELECT COUNT(*) FROM desk_case_line_{scope} WHERE case_id = @id;", connection);
+            remaining.Parameters.AddWithValue("@id", caseId);
+            var count = Convert.ToInt32(await remaining.ExecuteScalarAsync(cancellationToken));
+            if (count == 0)
+            {
+                await using var drop = new MySqlCommand($"DELETE FROM desk_case_{scope} WHERE id = @id;", connection);
+                drop.Parameters.AddWithValue("@id", caseId);
+                await drop.ExecuteNonQueryAsync(cancellationToken);
+            }
+            else
+            {
+                await RefreshCaseCountsAsync(connection, scope, caseId, cancellationToken);
+            }
+        }
+    }
+
+    private static async Task RefreshCaseCountsAsync(MySqlConnection connection, string scope, Guid lineId, CancellationToken cancellationToken)
+    {
+        await using var lookup = new MySqlCommand($"SELECT case_id FROM desk_case_line_{scope} WHERE id = @id;", connection);
+        lookup.Parameters.AddWithValue("@id", lineId.ToString());
+        var caseId = Convert.ToString(await lookup.ExecuteScalarAsync(cancellationToken));
+        if (string.IsNullOrWhiteSpace(caseId))
+        {
+            return;
+        }
+
+        await RefreshCaseCountsAsync(connection, scope, caseId, cancellationToken);
+    }
+
+    private static async Task RefreshCaseCountsAsync(MySqlConnection connection, string scope, string caseId, CancellationToken cancellationToken)
+    {
+        await using var count = new MySqlCommand(
+            $"""
+            SELECT
+                COALESCE(SUM(CASE WHEN result_code = '02' THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN result_code = '03' THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN decision = 'YES' THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN decision = 'NO' THEN 1 ELSE 0 END), 0)
+            FROM desk_case_line_{scope}
+            WHERE case_id = @id;
+            """, connection);
+        count.Parameters.AddWithValue("@id", caseId);
+        await using var reader = await count.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return;
+        }
+
+        var code02 = Convert.ToInt32(reader.GetValue(0));
+        var code03 = Convert.ToInt32(reader.GetValue(1));
+        var yes = Convert.ToInt32(reader.GetValue(2));
+        var no = Convert.ToInt32(reader.GetValue(3));
+        await reader.DisposeAsync();
+        await using var update = new MySqlCommand(
+            $"""
+            UPDATE desk_case_{scope}
+            SET code_02_count = @code02, code_03_count = @code03, yes_count = @yes, no_count = @no
+            WHERE id = @id;
+            """, connection);
+        update.Parameters.AddWithValue("@code02", code02);
+        update.Parameters.AddWithValue("@code03", code03);
+        update.Parameters.AddWithValue("@yes", yes);
+        update.Parameters.AddWithValue("@no", no);
+        update.Parameters.AddWithValue("@id", caseId);
+        await update.ExecuteNonQueryAsync(cancellationToken);
     }
 
     public async Task<IReadOnlyList<DeskIpRow>> ListIpsAsync(string? operatorName, string? network, CancellationToken cancellationToken = default)

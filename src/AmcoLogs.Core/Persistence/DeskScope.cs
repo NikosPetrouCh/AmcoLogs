@@ -83,6 +83,7 @@ public sealed class DeskCaseDraft
     public DateOnly? FileDate { get; set; }
     public string? FaultType { get; set; }
     public string? ServiceAccountId { get; set; }
+    public bool Replace { get; set; }
     public List<DeskLineDraft> Lines { get; set; } = [];
 }
 
@@ -125,6 +126,29 @@ public sealed class DeskLinePatch
     public bool HasConclusion { get; set; }
     public string? InvestigationStatus { get; set; }
     public bool HasInvestigationStatus { get; set; }
+    public string? ServiceAccountId { get; set; }
+    public bool HasServiceAccountId { get; set; }
+    public string? TerminalCode { get; set; }
+    public bool HasTerminalCode { get; set; }
+    public string? StationName { get; set; }
+    public bool HasStationName { get; set; }
+    public string? TransactionId { get; set; }
+    public bool HasTransactionId { get; set; }
+    public DateTime? TransactionDate { get; set; }
+    public bool HasTransactionDate { get; set; }
+    public decimal? Amount { get; set; }
+    public bool HasAmount { get; set; }
+    public string? ResultCode { get; set; }
+    public bool HasResultCode { get; set; }
+    public string? Decision { get; set; }
+    public bool HasDecision { get; set; }
+}
+
+public sealed class DeskLineDelete
+{
+    public string Operator { get; set; } = "OSETH";
+    public string? Network { get; set; }
+    public List<Guid> Ids { get; set; } = [];
 }
 
 public sealed class DeskIpRow
